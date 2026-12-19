@@ -24,6 +24,11 @@ juce::String getTextKey(TextId id)
         case TextId::reduceMaskChoiceIndependent:  return "reduceMaskChoiceIndependent";
         case TextId::reduceMaskChoiceMaximum:      return "reduceMaskChoiceMaximum";
         case TextId::reduceMaskChoiceMean:         return "reduceMaskChoiceMean";
+        case TextId::gateToggleOn:                 return "gateToggleOn";
+        case TextId::gateToggleOff:                return "gateToggleOff";
+        case TextId::gateLabel:                    return "gateLabel";
+        case TextId::gateThresholdLabel:           return "gateThresholdLabel";
+        case TextId::gateExtraAttenuationLabel:    return "gateExtraAttenuationLabel";
         case TextId::diagnosticsButton:            return "diagnosticsButton";
         case TextId::diagnosticsWindowTitle:       return "diagnosticsWindowTitle";
         case TextId::diagnosticsHeading:           return "diagnosticsHeading";

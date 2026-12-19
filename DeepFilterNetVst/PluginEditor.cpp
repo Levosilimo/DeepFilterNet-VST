@@ -635,6 +635,11 @@ void DeepFilterNetVstAudioProcessorEditor::AccentLookAndFeel::drawButtonBackgrou
         background = background.withAlpha(0.6f);
         outline = outline.withAlpha(0.45f);
     }
+    else if (button.getToggleState())
+    {
+        background = accentSoft.withAlpha(0.72f);
+        outline = accent;
+    }
     else if (isButtonDown)
     {
         background = accentSoft.withAlpha(0.9f);
@@ -699,10 +704,16 @@ DeepFilterNetVstAudioProcessorEditor::DeepFilterNetVstAudioProcessorEditor(DeepF
     : AudioProcessorEditor(&processor),
       processor_(processor),
       denoiseAttachment_(processor_.getParametersState(), DeepFilterNetVstAudioProcessor::attenParamId, denoiseSlider_),
-      postAttachment_(processor_.getParametersState(), DeepFilterNetVstAudioProcessor::postParamId, postSlider_)
+      postAttachment_(processor_.getParametersState(), DeepFilterNetVstAudioProcessor::postParamId, postSlider_),
+      gateThresholdAttachment_(processor_.getParametersState(),
+                               DeepFilterNetVstAudioProcessor::gateThresholdParamId,
+                               gateThresholdSlider_),
+      gateExtraAttachment_(processor_.getParametersState(),
+                           DeepFilterNetVstAudioProcessor::gateExtraParamId,
+                           gateExtraSlider_)
 {
     setLookAndFeel(&lookAndFeel_);
-    setSize(468, 420);
+    setSize(468, 584);
     processor_.addChangeListener(this);
 
     titleLabel_.setText(DeepFilterNetVstAudioProcessor::pluginDisplayName, juce::dontSendNotification);
@@ -716,24 +727,37 @@ DeepFilterNetVstAudioProcessorEditor::DeepFilterNetVstAudioProcessorEditor(DeepF
 
     configureSlider(denoiseSlider_, denoiseLabel_, {});
     configureSlider(postSlider_, postLabel_, {});
+    configureSlider(gateThresholdSlider_, gateThresholdLabel_, {});
+    configureSlider(gateExtraSlider_, gateExtraLabel_, {});
     configureComboBox(reduceMaskComboBox_, reduceMaskLabel_, {});
     populateReduceMaskChoices();
     reduceMaskAttachment_ = std::make_unique<ComboBoxAttachment>(processor_.getParametersState(),
                                                                  DeepFilterNetVstAudioProcessor::reduceMaskParamId,
                                                                  reduceMaskComboBox_);
 
-    for (auto* valueLabel : { &denoiseValueLabel_, &postValueLabel_ })
+    for (auto* valueLabel : { &denoiseValueLabel_, &postValueLabel_, &gateThresholdValueLabel_, &gateExtraValueLabel_ })
     {
         valueLabel->setJustificationType(juce::Justification::centredRight);
         valueLabel->setFont(juce::FontOptions(16.0f, juce::Font::bold));
         valueLabel->setColour(juce::Label::textColourId, accent);
         addAndMakeVisible(*valueLabel);
     }
+    gateLabel_.setFont(juce::FontOptions(15.0f, juce::Font::bold));
+    gateLabel_.setColour(juce::Label::textColourId, textStrong);
+    addAndMakeVisible(gateLabel_);
     configureButton(diagnosticButton_, {});
     diagnosticButton_.onClick = [this] { showDiagnosticWindow(); };
+    configureButton(gateToggleButton_, {});
+    gateToggleButton_.setClickingTogglesState(true);
+    gateToggleButton_.onStateChange = [this] { updateValueLabels(); };
+    gateEnabledAttachment_ = std::make_unique<ButtonAttachment>(processor_.getParametersState(),
+                                                                DeepFilterNetVstAudioProcessor::gateEnabledParamId,
+                                                                gateToggleButton_);
 
     denoiseSlider_.onValueChange = [this] { updateValueLabels(); };
     postSlider_.onValueChange = [this] { updateValueLabels(); };
+    gateThresholdSlider_.onValueChange = [this] { updateValueLabels(); };
+    gateExtraSlider_.onValueChange = [this] { updateValueLabels(); };
 
     refreshLocalisedTexts();
     updateValueLabels();
@@ -765,6 +789,7 @@ void DeepFilterNetVstAudioProcessorEditor::paint(juce::Graphics& graphics)
     const auto topPanel = juce::Rectangle<float>(24.0f, 88.0f, static_cast<float>(getWidth() - 48), 88.0f);
     const auto bottomPanel = juce::Rectangle<float>(24.0f, 184.0f, static_cast<float>(getWidth() - 48), 88.0f);
     const auto modePanel = juce::Rectangle<float>(24.0f, 280.0f, static_cast<float>(getWidth() - 48), 84.0f);
+    const auto gatePanel = juce::Rectangle<float>(24.0f, 372.0f, static_cast<float>(getWidth() - 48), 176.0f);
 
     const auto paintPanel = [&](juce::Rectangle<float> panel)
     {
@@ -795,6 +820,7 @@ void DeepFilterNetVstAudioProcessorEditor::paint(juce::Graphics& graphics)
     paintPanel(topPanel);
     paintPanel(bottomPanel);
     paintPanel(modePanel);
+    paintPanel(gatePanel);
 
     graphics.setColour(accent.withAlpha(0.9f));
     graphics.fillRoundedRectangle(24.0f, 22.0f, 86.0f, 6.0f, 3.0f);
@@ -824,6 +850,15 @@ void DeepFilterNetVstAudioProcessorEditor::resized()
     reduceMaskLabel_.setBounds(40, 290, 220, 22);
     reduceMaskComboBox_.setBounds(36, 320, cardWidth - 12, 36);
     diagnosticButton_.setBounds(getWidth() - 144, 24, 108, 32);
+
+    gateLabel_.setBounds(40, 388, 180, 22);
+    gateToggleButton_.setBounds(getWidth() - 124, 382, 94, 28);
+    gateThresholdLabel_.setBounds(40, 420, 190, 22);
+    gateThresholdValueLabel_.setBounds(getWidth() - 124, 420, valueWidth, 22);
+    gateThresholdSlider_.setBounds(36, 446, cardWidth - 12, 28);
+    gateExtraLabel_.setBounds(40, 482, 190, 22);
+    gateExtraValueLabel_.setBounds(getWidth() - 124, 482, valueWidth, 22);
+    gateExtraSlider_.setBounds(36, 508, cardWidth - 12, 28);
 }
 
 void DeepFilterNetVstAudioProcessorEditor::mouseMove(const juce::MouseEvent& event)
@@ -867,8 +902,17 @@ void DeepFilterNetVstAudioProcessorEditor::changeListenerCallback(juce::ChangeBr
 
 void DeepFilterNetVstAudioProcessorEditor::updateValueLabels()
 {
+    const auto language = processor_.getUiLanguage();
     denoiseValueLabel_.setText(juce::String(denoiseSlider_.getValue(), 0) + " dB", juce::dontSendNotification);
     postValueLabel_.setText(juce::String(postSlider_.getValue(), 3), juce::dontSendNotification);
+    gateThresholdValueLabel_.setText(juce::String(gateThresholdSlider_.getValue(), 1) + " dB", juce::dontSendNotification);
+    gateExtraValueLabel_.setText(juce::String(gateExtraSlider_.getValue(), 1) + " dB", juce::dontSendNotification);
+    gateToggleButton_.setButtonText(dfvst::localisation::tr(gateToggleButton_.getToggleState()
+                                                                 ? TextId::gateToggleOn
+                                                                 : TextId::gateToggleOff,
+                                                             language));
+    gateToggleButton_.setColour(juce::TextButton::textColourOffId,
+                                gateToggleButton_.getToggleState() ? accentBright : textMuted);
 }
 
 void DeepFilterNetVstAudioProcessorEditor::populateReduceMaskChoices()
@@ -894,7 +938,11 @@ void DeepFilterNetVstAudioProcessorEditor::refreshLocalisedTexts()
     denoiseLabel_.setText(dfvst::localisation::tr(TextId::denoiseLabel, language), juce::dontSendNotification);
     postLabel_.setText(dfvst::localisation::tr(TextId::postFilterLabel, language), juce::dontSendNotification);
     reduceMaskLabel_.setText(dfvst::localisation::tr(TextId::reduceMaskLabel, language), juce::dontSendNotification);
+    gateLabel_.setText(dfvst::localisation::tr(TextId::gateLabel, language), juce::dontSendNotification);
+    gateThresholdLabel_.setText(dfvst::localisation::tr(TextId::gateThresholdLabel, language), juce::dontSendNotification);
+    gateExtraLabel_.setText(dfvst::localisation::tr(TextId::gateExtraAttenuationLabel, language), juce::dontSendNotification);
     diagnosticButton_.setButtonText(dfvst::localisation::tr(TextId::diagnosticsButton, language));
+    updateValueLabels();
 
     populateReduceMaskChoices();
 

@@ -87,19 +87,31 @@ private:
     juce::Label postLabel_;
     juce::Label postValueLabel_;
     juce::Label reduceMaskLabel_;
+    juce::Label gateLabel_;
+    juce::Label gateThresholdLabel_;
+    juce::Label gateThresholdValueLabel_;
+    juce::Label gateExtraLabel_;
+    juce::Label gateExtraValueLabel_;
 
     juce::Rectangle<int> languageButtonBounds_;
     bool isLanguageButtonHovered_ = false;
     bool isLanguageButtonPressed_ = false;
     juce::Slider denoiseSlider_;
     juce::Slider postSlider_;
+    juce::Slider gateThresholdSlider_;
+    juce::Slider gateExtraSlider_;
     juce::ComboBox reduceMaskComboBox_;
     juce::TextButton diagnosticButton_;
+    juce::TextButton gateToggleButton_;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     SliderAttachment denoiseAttachment_;
     SliderAttachment postAttachment_;
+    SliderAttachment gateThresholdAttachment_;
+    SliderAttachment gateExtraAttachment_;
     std::unique_ptr<ComboBoxAttachment> reduceMaskAttachment_;
+    std::unique_ptr<ButtonAttachment> gateEnabledAttachment_;
     std::unique_ptr<DiagnosticWindow> diagnosticWindow_;
 };

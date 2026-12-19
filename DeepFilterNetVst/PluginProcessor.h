@@ -51,6 +51,9 @@ public:
     static constexpr auto attenParamId = "attenLimDb";
     static constexpr auto postParamId = "postFilterBeta";
     static constexpr auto reduceMaskParamId = "reduceMask";
+    static constexpr auto gateEnabledParamId = "gateEnabled";
+    static constexpr auto gateThresholdParamId = "gateThresholdDb";
+    static constexpr auto gateExtraParamId = "gateExtraAttenuationDb";
 
 private:
     class SharedDiagnosticsPublisher;
@@ -67,6 +70,9 @@ private:
     std::atomic<float>* attenLimDbParam_ = nullptr;
     std::atomic<float>* postFilterBetaParam_ = nullptr;
     std::atomic<float>* reduceMaskParam_ = nullptr;
+    std::atomic<float>* gateEnabledParam_ = nullptr;
+    std::atomic<float>* gateThresholdParam_ = nullptr;
+    std::atomic<float>* gateExtraParam_ = nullptr;
     std::atomic<int> prepareToPlayCount_ { 0 };
     std::atomic<int> processBlockCount_ { 0 };
     std::atomic<int> releaseResourcesCount_ { 0 };

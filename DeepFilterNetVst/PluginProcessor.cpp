@@ -472,6 +472,9 @@ DeepFilterNetVstAudioProcessor::DeepFilterNetVstAudioProcessor()
     attenLimDbParam_ = parameters_.getRawParameterValue(attenParamId);
     postFilterBetaParam_ = parameters_.getRawParameterValue(postParamId);
     reduceMaskParam_ = parameters_.getRawParameterValue(reduceMaskParamId);
+    gateEnabledParam_ = parameters_.getRawParameterValue(gateEnabledParamId);
+    gateThresholdParam_ = parameters_.getRawParameterValue(gateThresholdParamId);
+    gateExtraParam_ = parameters_.getRawParameterValue(gateExtraParamId);
     instanceSerial_ = allocateInstanceSerial();
     instanceId_ = createInstanceId(getCurrentProcessIdValue(), instanceSerial_);
     initialiseUiLanguageState();
@@ -497,10 +500,14 @@ void DeepFilterNetVstAudioProcessor::prepareToPlay(double sampleRate, int sample
     engine_.setSampleRate(sampleRate);
     engine_.setMaximumBlockSize(samplesPerBlock);
 
-    if (attenLimDbParam_ != nullptr && postFilterBetaParam_ != nullptr && reduceMaskParam_ != nullptr)
+    if (attenLimDbParam_ != nullptr && postFilterBetaParam_ != nullptr && reduceMaskParam_ != nullptr
+        && gateEnabledParam_ != nullptr && gateThresholdParam_ != nullptr && gateExtraParam_ != nullptr)
         engine_.updateParameters(attenLimDbParam_->load(),
                                  postFilterBetaParam_->load(),
-                                 juce::roundToInt(reduceMaskParam_->load()));
+                                 juce::roundToInt(reduceMaskParam_->load()),
+                                 gateEnabledParam_->load() >= 0.5f,
+                                 gateThresholdParam_->load(),
+                                 gateExtraParam_->load());
 
     if (shouldDelayRuntimeInitialization(wrapperType))
     {
@@ -574,10 +581,14 @@ void DeepFilterNetVstAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
     for (auto channel = getTotalNumInputChannels(); channel < getTotalNumOutputChannels(); ++channel)
         buffer.clear(channel, 0, numSamples);
 
-    if (attenLimDbParam_ != nullptr && postFilterBetaParam_ != nullptr && reduceMaskParam_ != nullptr)
+    if (attenLimDbParam_ != nullptr && postFilterBetaParam_ != nullptr && reduceMaskParam_ != nullptr
+        && gateEnabledParam_ != nullptr && gateThresholdParam_ != nullptr && gateExtraParam_ != nullptr)
         engine_.updateParameters(attenLimDbParam_->load(),
                                  postFilterBetaParam_->load(),
-                                 juce::roundToInt(reduceMaskParam_->load()));
+                                 juce::roundToInt(reduceMaskParam_->load()),
+                                 gateEnabledParam_->load() >= 0.5f,
+                                 gateThresholdParam_->load(),
+                                 gateExtraParam_->load());
 
     const auto updateDiagnostics = [this]()
     {
@@ -919,7 +930,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeepFilterNetVstAudioProcess
         juce::ParameterID(attenParamId, 1),
         "Denoise Amount",
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
-        100.0f,
+        25.0f,
         juce::AudioParameterFloatAttributes().withStringFromValueFunction(
             [](float value, int)
             {
@@ -942,6 +953,33 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeepFilterNetVstAudioProcess
         "Channel Mask Merge",
         getReduceMaskChoices(),
         0));
+
+    parameters.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID(gateEnabledParamId, 1),
+        "Noise Gate",
+        true));
+
+    parameters.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(gateThresholdParamId, 1),
+        "Gate Threshold",
+        juce::NormalisableRange<float>(-30.0f, 20.0f, 0.1f),
+        0.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float value, int)
+            {
+                return juce::String(value, 1) + " dB";
+            })));
+
+    parameters.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID(gateExtraParamId, 1),
+        "Gate Extra Attenuation",
+        juce::NormalisableRange<float>(0.0f, 40.0f, 0.5f),
+        20.0f,
+        juce::AudioParameterFloatAttributes().withStringFromValueFunction(
+            [](float value, int)
+            {
+                return juce::String(value, 1) + " dB";
+            })));
 
     return { parameters.begin(), parameters.end() };
 }

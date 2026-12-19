@@ -20,7 +20,12 @@ public:
     void reset();
     void release();
 
-    void updateParameters(float attenLimDb, float postFilterBeta, int reduceMask);
+    void updateParameters(float attenLimDb,
+                          float postFilterBeta,
+                          int reduceMask,
+                          bool gateEnabled,
+                          float gateThresholdDb,
+                          float gateExtraAttenuationDb);
     void process(juce::AudioBuffer<float>& buffer);
 
     bool isSampleRateSupported() const;
@@ -104,6 +109,7 @@ private:
     bool ensureInitialized(int channelCount);
     void shutdown();
     void applyParameters(bool force);
+    void applyNoiseGate(float lsnrDb);
     void ensureChannelStates(int channelCount);
     void resizeChannelBuffers(ChannelState& channelState);
 
@@ -121,12 +127,17 @@ private:
     bool ready_ = false;
     bool initAttempted_ = false;
     bool primed_ = false;
-    float attenLimDb_ = 100.0f;
+    float attenLimDb_ = 25.0f;
     float postFilterBeta_ = 0.0f;
-    float attenLimApplied_ = 100.0f;
+    float attenLimApplied_ = 25.0f;
     float postFilterApplied_ = 0.0f;
     int reduceMask_ = defaultReduceMask;
     int reduceMaskApplied_ = -1;
+    bool gateEnabled_ = true;
+    float gateThresholdDb_ = 0.0f;
+    float gateExtraAttenuationDb_ = 20.0f;
+    float gateGainDb_ = 0.0f;
+    int gateHangoverFrames_ = 0;
     SharedRubatoResampler inputResampler_;
     SharedRubatoResampler outputResampler_;
     std::vector<ChannelState> channelStates_;

@@ -66,6 +66,8 @@ void DenoiseEngine::reset()
 
     inputResampler_.clear();
     outputResampler_.clear();
+    gateGainDb_ = 0.0f;
+    gateHangoverFrames_ = 0;
     primed_ = false;
     std::fill(frameInput_.begin(), frameInput_.end(), 0.0f);
     std::fill(frameOutput_.begin(), frameOutput_.end(), 0.0f);
@@ -76,11 +78,19 @@ void DenoiseEngine::release()
     shutdown();
 }
 
-void DenoiseEngine::updateParameters(float attenLimDb, float postFilterBeta, int reduceMask)
+void DenoiseEngine::updateParameters(float attenLimDb,
+                                     float postFilterBeta,
+                                     int reduceMask,
+                                     bool gateEnabled,
+                                     float gateThresholdDb,
+                                     float gateExtraAttenuationDb)
 {
     attenLimDb_ = juce::jlimit(0.0f, 100.0f, attenLimDb);
     postFilterBeta_ = juce::jlimit(0.0f, 0.05f, postFilterBeta);
     reduceMask_ = clampReduceMask(reduceMask);
+    gateEnabled_ = gateEnabled;
+    gateThresholdDb_ = juce::jlimit(-30.0f, 20.0f, gateThresholdDb);
+    gateExtraAttenuationDb_ = juce::jlimit(0.0f, 40.0f, gateExtraAttenuationDb);
 
     if (state_ != nullptr && reduceMask_ != reduceMaskApplied_)
     {
@@ -151,7 +161,8 @@ void DenoiseEngine::process(juce::AudioBuffer<float>& buffer)
             channelState.inputQueue.pop(frameInput, static_cast<size_t>(frameSize_));
         }
 
-        dfvst_process_frame(state_, frameInput_.data(), frameOutput_.data());
+        const auto lsnrDb = dfvst_process_frame(state_, frameInput_.data(), frameOutput_.data());
+        applyNoiseGate(lsnrDb);
 
         for (int channel = 0; channel < numChannels; ++channel)
         {
@@ -328,6 +339,8 @@ void DenoiseEngine::shutdown()
     ready_ = false;
     initAttempted_ = false;
     primed_ = false;
+    gateGainDb_ = 0.0f;
+    gateHangoverFrames_ = 0;
     frameSize_ = 0;
     runtimeSampleRate_ = fallbackTargetSampleRate;
     reduceMaskApplied_ = -1;
@@ -358,6 +371,63 @@ void DenoiseEngine::applyParameters(bool force)
     {
         dfvst_set_post_filter_beta(state_, postFilterBeta_);
         postFilterApplied_ = postFilterBeta_;
+    }
+}
+
+void DenoiseEngine::applyNoiseGate(float lsnrDb)
+{
+    if (!gateEnabled_ || frameSize_ <= 0 || runtimeSampleRate_ <= 0.0)
+    {
+        gateGainDb_ = 0.0f;
+        gateHangoverFrames_ = 0;
+        return;
+    }
+
+    // DeepFilterNet3 的 LSNR 由当前输入帧计算，而输出帧滞后约 3 帧（30 ms）。
+    // 检测到语音时用 3 帧将增益拉回 0 dB：语音帧到达输出时门已完全打开，且不增加额外延迟。
+    constexpr float holdSeconds = 0.10f;
+    constexpr float releaseDbPerSecond = 60.0f;
+    constexpr float openRampFrames = 3.0f;
+
+    const auto frameSeconds = static_cast<float>(static_cast<double>(frameSize_) / runtimeSampleRate_);
+    const auto holdFrames = juce::jmax(1, juce::roundToInt(holdSeconds / frameSeconds));
+    const auto openStepDb = gateExtraAttenuationDb_ / openRampFrames;
+    const auto releaseStepDb = releaseDbPerSecond * frameSeconds;
+
+    const auto previousGainDb = gateGainDb_;
+    float targetGainDb;
+
+    if (lsnrDb > gateThresholdDb_)
+    {
+        gateHangoverFrames_ = holdFrames;
+        targetGainDb = juce::jmin(0.0f, previousGainDb + openStepDb);
+    }
+    else if (gateHangoverFrames_ > 0)
+    {
+        --gateHangoverFrames_;
+        targetGainDb = juce::jmin(0.0f, previousGainDb + openStepDb);
+    }
+    else
+    {
+        targetGainDb = juce::jmax(-gateExtraAttenuationDb_, previousGainDb - releaseStepDb);
+    }
+
+    gateGainDb_ = targetGainDb;
+
+    if (previousGainDb == 0.0f && targetGainDb == 0.0f)
+        return;
+
+    const auto frameLength = static_cast<size_t>(frameSize_);
+    const auto channels = static_cast<size_t>(channelCount_);
+    for (size_t channel = 0; channel < channels; ++channel)
+    {
+        auto* frameOutput = frameOutput_.data() + channel * frameLength;
+        for (size_t sample = 0; sample < frameLength; ++sample)
+        {
+            const auto progress = static_cast<float>(sample) / static_cast<float>(frameLength);
+            const auto gainDb = previousGainDb + (targetGainDb - previousGainDb) * progress;
+            frameOutput[sample] *= juce::Decibels::decibelsToGain(gainDb);
+        }
     }
 }
 
