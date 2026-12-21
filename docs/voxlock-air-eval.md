@@ -82,6 +82,19 @@ after alignment; low cos is low-pass AIR vs no-AIR.
   listening panel; AIR's audible >7.35 kHz benefit is supported by the
   high-band correlation/energy metrics, not by DNSMOS.
 
+## Listening pack
+
+Same-recording 48 kHz mono WAV A/B pack for listening is staged at
+`C:\Tools\VoxLockVst-spike\eval\`:
+
+- `clip1/clip1_raw.wav`, `clip1_voxlock_noair.wav`, `clip1_voxlock_air.wav`
+  (19.976 s; delays trimmed to align onset).
+- `clip2/clip2_raw.wav`, `clip2_voxlock_noair.wav`, `clip2_voxlock_air.wav`
+  (17.700 s; delays trimmed to align onset).
+- `clip3/clip3_rnnoise_chain_existing.wav` (33.696 s; existing RNNoise APO
+  chain output, a different recording).
+- `README.txt` with the same provenance and metric summary.
+
 ## Reproduce
 
 - Models: `/tmp/voxdistill/x7-longcall` (AIR) and `x7-longcall_noair` (no
