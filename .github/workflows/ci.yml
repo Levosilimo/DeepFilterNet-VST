@@ -137,7 +137,8 @@ jobs:
             $remoteTagCommit = ($remoteTagLine -split '\s+')[0]
 
             if ($remoteTagCommit -ne $env:GITHUB_SHA) {
-              throw "Release tag $releaseTag already exists on $remoteTagCommit, refusing to move it to $env:GITHUB_SHA."
+              Write-Output "Release tag $releaseTag already exists on $remoteTagCommit; skipping publish for $env:GITHUB_SHA (bump DEEPFILTERNET_PLUGIN_VERSION to publish a new release)."
+              exit 0
             }
           }
 
@@ -227,6 +228,18 @@ jobs:
           foreach ($file in @("chunk_q8_mlp.onnx", "enroll.onnx", "config.yaml", "HOP")) {
             Invoke-WebRequest -Uri "$base/$file" -OutFile (Join-Path $models $file) -UseBasicParsing
           }
+          $expectedHashes = @{
+            "chunk_q8_mlp.onnx" = "87bf46400b83ef25433bd014753e978e8e24d5327cfd92c9d760267af6b8514a"
+            "enroll.onnx" = "88b7ed5f9d85a525dfb22f439d31421cc36e9e0a72074f8a07671bb22814ca77"
+            "config.yaml" = "90efa1b7ff50669afeca013986cc053a8145fa0c554ee954ef5dc390ebebefc4"
+            "HOP" = "51e8ea280b44e16934d4d611901f3d3afc41789840acdff81942c2f65009cd52"
+          }
+          foreach ($file in $expectedHashes.Keys) {
+            $actualHash = (Get-FileHash (Join-Path $models $file) -Algorithm SHA256).Hash.ToLower()
+            if ($actualHash -ne $expectedHashes[$file]) {
+              throw "$file sha256 mismatch: $actualHash"
+            }
+          }
           $airUrl = "https://raw.githubusercontent.com/nope-e/voxlock-vst/358576280c2b324fa530babf7cc0ce70087b7f9f/Models/air_mask.onnx"
           $airPath = Join-Path $models "air_mask.onnx"
           Invoke-WebRequest -Uri $airUrl -OutFile $airPath -UseBasicParsing
@@ -237,6 +250,14 @@ jobs:
           Copy-Item $models (Join-Path $stage "VST") -Recurse
           if (Test-Path $vst3WinDir) {
             Copy-Item $models (Join-Path $vst3WinDir "Models") -Recurse
+          }
+          Copy-Item "licenses" (Join-Path $stage "licenses") -Recurse
+          Copy-Item "docs/voxlock-third-party-notices.md" (Join-Path $stage "voxlock-third-party-notices.md")
+          Copy-Item "licenses" (Join-Path $stage "VST/licenses") -Recurse
+          Copy-Item "docs/voxlock-third-party-notices.md" (Join-Path $stage "VST/voxlock-third-party-notices.md")
+          if (Test-Path $vst3WinDir) {
+            Copy-Item "licenses" (Join-Path $stage "VST3/VoxLock.vst3/Contents/Resources/licenses") -Recurse
+            Copy-Item "docs/voxlock-third-party-notices.md" (Join-Path $stage "VST3/VoxLock.vst3/Contents/Resources/voxlock-third-party-notices.md")
           }
           Copy-Item "docs/voxlock-vst-spike.md" (Join-Path $stage "voxlock-vst-spike.md")
 
