@@ -169,3 +169,84 @@ jobs:
 
           gh release upload $releaseTag $zipPath $hashPath `
             --repo $env:GITHUB_REPOSITORY
+
+  build-voxlock-vst:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Download ONNX Runtime
+        shell: pwsh
+        run: |
+          $ortVersion = "1.32.0"
+          $zipPath = Join-Path $PWD "ort.zip"
+          $url = "https://github.com/microsoft/onnxruntime/releases/download/v$ortVersion/onnxruntime-win-x64-$ortVersion.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+          Expand-Archive -Path $zipPath -DestinationPath "ort" -Force
+          $ortRoot = (Get-ChildItem "ort" -Directory | Select-Object -First 1).FullName
+          "ONNXRUNTIME_DIR=$ortRoot" >> $env:GITHUB_ENV
+          Get-ChildItem $ortRoot | Select-Object Name
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S VoxLockVst -B build/voxlock-vst -G "Visual Studio 17 2022" -A x64 "-DONNXRUNTIME_DIR=$env:ONNXRUNTIME_DIR"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --build build/voxlock-vst --config Release --parallel
+
+      - name: Package spike artifact
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "dist/VoxLockVst-spike-windows"
+          $models = Join-Path $stage "Models"
+          Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path (Join-Path $stage "VST") -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $stage "VST3") -Force | Out-Null
+          New-Item -ItemType Directory -Path $models -Force | Out-Null
+
+          Copy-Item "build/voxlock-vst/VoxLockVst_artefacts/Release/VST/VoxLock.dll" (Join-Path $stage "VST/VoxLock.dll")
+          Copy-Item "build/voxlock-vst/VoxLockVst_artefacts/Release/VST3/VoxLock.vst3" (Join-Path $stage "VST3") -Recurse
+
+          $ortDll = Get-ChildItem -Path $env:ONNXRUNTIME_DIR -Recurse -Filter onnxruntime.dll | Select-Object -First 1
+          if ($null -eq $ortDll) { throw "onnxruntime.dll not found in $env:ONNXRUNTIME_DIR" }
+          Copy-Item $ortDll.FullName (Join-Path $stage "VST/onnxruntime.dll")
+          $vst3WinDir = Join-Path $stage "VST3/VoxLock.vst3/Contents/x86_64-win"
+          if (Test-Path $vst3WinDir) {
+            Copy-Item $ortDll.FullName (Join-Path $vst3WinDir "onnxruntime.dll")
+          }
+
+          $base = "https://huggingface.co/YamiSukkehirho/voxlock-distill/resolve/main/x7-longcall-fd64x4-h256/onnx"
+          foreach ($file in @("chunk_q8_mlp.onnx", "enroll.onnx", "config.yaml", "HOP")) {
+            Invoke-WebRequest -Uri "$base/$file" -OutFile (Join-Path $models $file) -UseBasicParsing
+          }
+          Copy-Item $models (Join-Path $stage "VST") -Recurse
+          if (Test-Path $vst3WinDir) {
+            Copy-Item $models (Join-Path $vst3WinDir "Models") -Recurse
+          }
+          Copy-Item "docs/voxlock-vst-spike.md" (Join-Path $stage "voxlock-vst-spike.md")
+
+          $zipPath = Join-Path $PWD "dist/VoxLockVst-spike-windows.zip"
+          $hashPath = Join-Path $PWD "dist/VoxLockVst-spike-windows.sha256"
+          Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+          Remove-Item $hashPath -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path $stage -DestinationPath $zipPath
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path $hashPath -Value "$hash *VoxLockVst-spike-windows.zip"
+          Get-ChildItem $stage -Recurse | Select-Object FullName, Length
+
+      - name: Upload spike artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoxLockVst-spike-windows
+          path: |
+            dist/VoxLockVst-spike-windows.zip
+            dist/VoxLockVst-spike-windows.sha256
+          retention-days: 14
