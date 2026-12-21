@@ -21,6 +21,11 @@ constexpr size_t kFramesPerRun = 100;
 constexpr float kGain = -0.5f;
 constexpr float kEnvEps = 1e-11f;
 constexpr size_t kEnrollSamples = 48000;
+constexpr size_t kFirTaps = 61;
+constexpr size_t kFirHalf = kFirTaps / 2;
+constexpr size_t kUpHistLen = (kFirTaps + 2) / 3 + 2;
+constexpr size_t kStep16k = 512;
+constexpr size_t kDecimFactor = 3;
 
 const char* const kChunkInputNames[] = { "wav", "enroll_n", "k", "v", "h", "c" };
 const char* const kChunkOutputNames[] = { "frames", "h_out", "c_out" };
@@ -54,6 +59,15 @@ struct VoxLockEngine::Impl {
     TensorData c;
 
     std::vector<float> win2;
+    std::array<float, kFirTaps> firCoeffs {};
+    std::array<float, kFirTaps> splitHist {};
+    size_t splitWritePos = 0;
+    uint32_t downPhase = 0;
+    std::array<float, kUpHistLen> upHistTse {};
+    std::vector<float> in16Buf;
+    size_t in48Total = 0;
+    size_t out48Total = 0;
+    bool resamplerReady = false;
     std::vector<float> head;
     std::vector<float> buf;
     std::vector<float> ola;
@@ -79,6 +93,34 @@ struct VoxLockEngine::Impl {
         error = text;
     }
 
+    void buildResampler() {
+        std::array<double, kFirTaps> coeffs {};
+        const double fc = 7350.0 / 48000.0;
+        const double mid = static_cast<double>(kFirHalf);
+        const double denom = static_cast<double>(kFirTaps - 1);
+        double sum = 0.0;
+        for (size_t i = 0; i < kFirTaps; ++i) {
+            const double m = static_cast<double>(i) - mid;
+            const double sinc = m == 0.0 ? 2.0 * fc : std::sin(2.0 * 3.14159265358979323846 * fc * m) / (3.14159265358979323846 * m);
+            const double blackman = 0.42 - 0.5 * std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / denom) +
+                                    0.08 * std::cos(4.0 * 3.14159265358979323846 * static_cast<double>(i) / denom);
+            coeffs[i] = sinc * blackman;
+            sum += coeffs[i];
+        }
+        for (size_t i = 0; i < kFirTaps; ++i) firCoeffs[i] = static_cast<float>(coeffs[i] / sum);
+        resamplerReady = true;
+    }
+
+    void resetResampler() {
+        splitHist.fill(0.0f);
+        splitWritePos = 0;
+        downPhase = 0;
+        upHistTse.fill(0.0f);
+        in16Buf.clear();
+        in48Total = 0;
+        out48Total = 0;
+    }
+
     void resetSegment() {
         head.clear();
         buf.clear();
@@ -93,6 +135,51 @@ struct VoxLockEngine::Impl {
     void resetStates() {
         h.data.assign(h.data.size(), 0.0f);
         c.data.assign(c.data.size(), 0.0f);
+    }
+
+    void splitSample(float x, uint32_t phase) {
+        splitHist[splitWritePos] = x;
+        float low = 0.0f;
+        size_t idx = splitWritePos;
+        for (float c : firCoeffs) {
+            low += splitHist[idx] * c;
+            idx = idx == 0 ? kFirTaps - 1 : idx - 1;
+        }
+        const size_t centerIdx = splitWritePos >= kFirHalf ? splitWritePos - kFirHalf : splitWritePos + kFirTaps - kFirHalf;
+        const float delayed = splitHist[centerIdx];
+        (void)(delayed - low);
+        splitWritePos += 1;
+        if (splitWritePos == kFirTaps) splitWritePos = 0;
+        if (phase == 0) in16Buf.push_back(low);
+    }
+
+    void upsampleSamples(const std::vector<float>& in16, std::vector<float>& out48) {
+        const size_t before = out48.size();
+        for (float s : in16) {
+            for (size_t i = kUpHistLen - 1; i >= 1; --i) upHistTse[i] = upHistTse[i - 1];
+            upHistTse[0] = s;
+            for (size_t phase = 0; phase < kDecimFactor; ++phase) {
+                float interp = 0.0f;
+                size_t tapIdx = phase;
+                size_t histIdx = 0;
+                while (tapIdx < kFirTaps) {
+                    interp += upHistTse[histIdx] * firCoeffs[tapIdx];
+                    tapIdx += kDecimFactor;
+                    histIdx += 1;
+                }
+                out48.push_back(interp * static_cast<float>(kDecimFactor));
+            }
+        }
+        out48Total += out48.size() - before;
+    }
+
+    bool process16Chunk(std::vector<float>& out48) {
+        if (in16Buf.empty()) return true;
+        std::vector<float> out16;
+        if (!push(in16Buf.data(), in16Buf.size(), out16)) return false;
+        in16Buf.clear();
+        upsampleSamples(out16, out48);
+        return true;
     }
 
     static double product(const std::vector<int64_t>& shape) {
@@ -209,6 +296,8 @@ struct VoxLockEngine::Impl {
             const float w = 0.5f - 0.5f * static_cast<float>(std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(kNfft)));
             win2[i] = w * w;
         }
+        if (!resamplerReady) buildResampler();
+        resetResampler();
         resetSegment();
         loaded = true;
         return true;
@@ -240,6 +329,7 @@ struct VoxLockEngine::Impl {
         k = std::move(out1);
         v = std::move(out2);
         resetStates();
+        resetResampler();
         resetSegment();
         enrolled = true;
         return true;
@@ -355,6 +445,34 @@ struct VoxLockEngine::Impl {
         return true;
     }
 
+    bool push48kImpl(const float* input, size_t count, std::vector<float>& out) {
+        if (!enrolled) { setErrorText("not enrolled"); return false; }
+        if (!input || count == 0) return true;
+        in48Total += count;
+        for (size_t i = 0; i < count; ++i) {
+            splitSample(input[i], downPhase);
+            if (in16Buf.size() >= kStep16k) {
+                if (!process16Chunk(out)) return false;
+            }
+            downPhase += 1;
+            if (downPhase == kDecimFactor) downPhase = 0;
+        }
+        return true;
+    }
+
+    bool flush48kImpl(std::vector<float>& out) {
+        if (!enrolled) { setErrorText("not enrolled"); return false; }
+        if (!in16Buf.empty() && !process16Chunk(out)) return false;
+        std::vector<float> out16;
+        if (!flush(out16)) return false;
+        upsampleSamples(out16, out);
+        while (out48Total < in48Total) {
+            out.push_back(0.0f);
+            out48Total += 1;
+        }
+        return true;
+    }
+
     bool flush(std::vector<float>& out) {
         if (!enrolled) { setErrorText("not enrolled"); return false; }
         if (!bufActive) {
@@ -415,6 +533,8 @@ bool VoxLockEngine::enroll(const float* sample16k, size_t sampleCount) { return 
 void VoxLockEngine::reset() { impl_->resetStates(); impl_->resetSegment(); }
 bool VoxLockEngine::push(const float* input16k, size_t inputCount, std::vector<float>& output) { return impl_->push(input16k, inputCount, output); }
 bool VoxLockEngine::flush(std::vector<float>& output) { return impl_->flush(output); }
+bool VoxLockEngine::push48k(const float* input48k, size_t inputCount, std::vector<float>& output48k) { return impl_->push48kImpl(input48k, inputCount, output48k); }
+bool VoxLockEngine::flush48k(std::vector<float>& output48k) { return impl_->flush48kImpl(output48k); }
 size_t VoxLockEngine::hop() const { return impl_->hopSize; }
 size_t VoxLockEngine::stateFloats() const { return impl_->h.data.size(); }
 

@@ -136,8 +136,9 @@ int main(int argc, char** argv) {
         std::cerr << "wav error: " << error << "\n";
         return 1;
     }
-    if (enrollRate != 16000 || inputRate != 16000) {
-        std::cerr << "prototype requires 16 kHz WAV inputs; got enroll=" << enrollRate << " in=" << inputRate << "\n";
+    if (enrollRate != 16000 || (inputRate != 16000 && inputRate != 48000)) {
+        std::cerr << "prototype requires 16 kHz enroll and 16/48 kHz input WAV; got enroll=" << enrollRate
+                  << " in=" << inputRate << "\n";
         return 1;
     }
     dfvst::VoxLockEngine engine(models);
@@ -151,21 +152,36 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::vector<float> output;
-    constexpr size_t packet = 640;
-    for (size_t offset = 0; offset < input.size(); offset += packet) {
-        const size_t count = std::min(packet, input.size() - offset);
-        if (!engine.push(input.data() + offset, count, output)) {
-            std::cerr << "push error: " << engine.lastError() << "\n";
+    if (inputRate == 16000) {
+        constexpr size_t packet = 640;
+        for (size_t offset = 0; offset < input.size(); offset += packet) {
+            const size_t count = std::min(packet, input.size() - offset);
+            if (!engine.push(input.data() + offset, count, output)) {
+                std::cerr << "push error: " << engine.lastError() << "\n";
+                return 1;
+            }
+        }
+        if (!engine.flush(output)) {
+            std::cerr << "flush error: " << engine.lastError() << "\n";
+            return 1;
+        }
+    } else {
+        constexpr size_t packet = 1536;
+        for (size_t offset = 0; offset < input.size(); offset += packet) {
+            const size_t count = std::min(packet, input.size() - offset);
+            if (!engine.push48k(input.data() + offset, count, output)) {
+                std::cerr << "push48k error: " << engine.lastError() << "\n";
+                return 1;
+            }
+        }
+        if (!engine.flush48k(output)) {
+            std::cerr << "flush48k error: " << engine.lastError() << "\n";
             return 1;
         }
     }
-    if (!engine.flush(output)) {
-        std::cerr << "flush error: " << engine.lastError() << "\n";
-        return 1;
-    }
     const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count();
     output.resize(input.size());
-    if (!writeWav(outputPath, output, 16000, error)) {
+    if (!writeWav(outputPath, output, inputRate, error)) {
         std::cerr << "wav write error: " << error << "\n";
         return 1;
     }
@@ -175,9 +191,9 @@ int main(int argc, char** argv) {
         peak = std::max(peak, std::fabs(v));
         energy += static_cast<double>(v) * v;
     }
-    std::cout << "hop=" << engine.hop() << " state_floats=" << engine.stateFloats()
+    std::cout << "rate=" << inputRate << " hop=" << engine.hop() << " state_floats=" << engine.stateFloats()
               << " in_samples=" << input.size() << " out_samples=" << output.size()
-              << " wall_s=" << wall << " rtf=" << wall / (static_cast<double>(input.size()) / 16000.0)
+              << " wall_s=" << wall << " rtf=" << wall / (static_cast<double>(input.size()) / static_cast<double>(inputRate))
               << " peak=" << peak << " rms=" << std::sqrt(energy / std::max<size_t>(1, output.size())) << "\n";
     return 0;
 }

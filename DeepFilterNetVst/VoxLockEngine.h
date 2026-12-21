@@ -24,6 +24,9 @@ public:
     bool push(const float* input16k, size_t inputCount, std::vector<float>& output);
     bool flush(std::vector<float>& output);
 
+    bool push48k(const float* input48k, size_t inputCount, std::vector<float>& output48k);
+    bool flush48k(std::vector<float>& output48k);
+
     size_t hop() const;
     size_t stateFloats() const;
 

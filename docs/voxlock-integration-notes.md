@@ -35,4 +35,4 @@ Reference inspected: `nope-e/voxlock-vst` (`/tmp/voxlock-vst-ref`, shallow clone
 
 ## Next single action
 
-The 16 kHz C++ `VoxLockEngine` gate passed (see `docs/voxlock-cpp-prototype.md`, cosine 1.0, rel 6.46e-8). Next: port the `nope-e` 48 kHz 3:1 linear-phase split resampler into `VoxLockEngine` and gate the 48 kHz WAV roundtrip, then wire the engine into the VST2 processor/audio callback.
+The 16 kHz and 48 kHz C++ `VoxLockEngine` gates passed (see `docs/voxlock-cpp-prototype.md`: 16 kHz rel 6.46e-8; 48 kHz rel 7.93e-8). Next: wire `VoxLockEngine` into the VST2 processor/audio-callback spike, then add the high-band/complement + `air_mask` path before APO listening.
