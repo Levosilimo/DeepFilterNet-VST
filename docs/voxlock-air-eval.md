@@ -99,7 +99,11 @@ Same-recording 48 kHz mono WAV A/B pack for listening is staged at
 
 - Models: `/tmp/voxdistill/x7-longcall` (AIR) and `x7-longcall_noair` (no
   `air_mask.onnx`).
-- Engine binary: `/tmp/voxlock_offline_air` built from
-  `tools/voxlock_probe.cpp` + `DeepFilterNetVst/VoxLockEngine.cpp`.
-- DNSMOS ONNX and script: `/tmp/dnsmos/sig_bak_ovr.onnx`,
-  `/tmp/dnsmos/dnsmos_local.py`; inputs resampled to 16 kHz with ffmpeg.
+- Engine binary: build from `tools/voxlock_probe.cpp` +
+  `DeepFilterNetVst/VoxLockEngine.cpp` (commands in
+  `docs/voxlock-reproducible-gates.md`).
+- Objective metrics: `tools/voxlock_eval_metrics.py`.
+- DNSMOS scoring: `tools/voxlock_dnsmos_score.py` with
+  `sig_bak_ovr.onnx` (SHA256 in `docs/voxlock-third-party-notices.md`);
+  inputs resampled to 16 kHz with ffmpeg.
+- All gate commands: `docs/voxlock-reproducible-gates.md`.

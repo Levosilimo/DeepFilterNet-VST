@@ -33,6 +33,9 @@ so the air model sees aligned 48 kHz frames.
 
 ## Verifying gates (all measured on this host)
 
+Reproducible commands and expected values are in
+`docs/voxlock-reproducible-gates.md`; the gate scripts are in `tools/`.
+
 1. **FFT/STFT reconstruction** (`/tmp/air_stft_test.cpp`, 6 steps, 512-sample
    and 123-sample impulses): inverse FFT max error `1.007e-3` (float FFT),
    STFT unity-mask overlap-add max error `2.384e-7` over all output samples.
