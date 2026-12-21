@@ -14,7 +14,7 @@ The existing `DeepFilterNetVst` processor/engine/CMake workflow is untouched.
 ## Runtime design (spike)
 
 - Host sample rate: 48 kHz only; other rates pass through with latency 0.
-- Buses: stereo input/output (same mono/stereo layout rule as `DeepFilterNetVst`); channels are summed to mono (`1/N`) and the processed mono stream is written to all channels.
+- Buses: stereo input/output (same mono/stereo layout rule as `DeepFilterNetVst`); per block the louder channel (by summed energy over the block) is selected as the mono input and the processed mono stream is written to all channels. This keeps APO's mono-mic stereo-silent-channel feed at full level instead of the -6 dB of averaging; stereo sources are collapsed to the louder side.
 - Audio callback accumulates host samples into 1536-sample (32 ms) jobs and hands them to a dedicated worker thread via a 16-slot lock-free job ring; worker calls `VoxLockEngine::push48k` with the enrolled 16 kHz voiceprint and appends processed 48 kHz samples to a lock-free output ring.
 - Output ring is pre-filled with `kLatencySamples = 3 * 1536 = 4608` zero samples (~96 ms at 48 kHz) during `prepare`, matching the async startup budget and preventing startup underruns/gaps. Reported latency is 4608 samples when ready, 0 when not.
 - `processBlock` sanitizes NaN/Inf; if engine is not ready (bad paths/sample rate/load error) it passes audio through unchanged.
@@ -51,6 +51,8 @@ g++ -std=c++17 -O2 -Wall -Wextra \
 
 Worker wall time was ~2.38 s for 5 s of audio under probe pacing (bug fix verified: an initial `workerReady` race dropped the first 512-sample callback earlier; fixed by waiting for worker startup in `prepare`).
 
+Stereo left-only APO-style feed gate (2 s input, channel 0 = speech, channel 1 = silence, `--left-only-stereo 1`, 512 blocks, pace 20 ms): output after 4608 prefill equals mono offline reference with cosine **0.9999999**, rel **0.0**, maxdiff **0.0**; queued=62, dropped=0, underrun=0, worker_errors=0.
+
 Not yet built: the JUCE VST2/VST3 target requires initialized `extern/JUCE` + `extern/FST` submodules and a Windows ONNX Runtime root (`-DONNXRUNTIME_DIR=...`); no Windows ORT DLL/lib is checked into this repo. CMake configures/locates the plugin in a recursive-submodule checkout.
 
 ## Deliberate deferrals (named losers for this step)
@@ -58,7 +60,7 @@ Not yet built: the JUCE VST2/VST3 target requires initialized `extern/JUCE` + `e
 - High-band complement (`high_48k`) and `air_mask.onnx` 7.35–24 kHz restoration: not wired; output is the processed 7.35 kHz low band. This spike's gate is ONNX stream/realtime wiring, not final brightness.
 - GUI/enrollment recording: no editor; enrollment is a 16 kHz WAV path in state/env/default directory.
 - Host sample rates other than 48 kHz: pass through; resampler for other rates is later.
-- Stereo silent-channel mono mic path: averaging channels costs 6 dB on a single-active-channel feed; match later to APO layout handling.
+- Stereo silent-channel mono mic path: fixed by louder-channel block selection (loser: averaging, which lost 6 dB on APO's one-active-channel feed; also rejected per-sample active-channel switching as unstable for true stereo).
 - Windows VST2 build/APO load: needs `ONNXRUNTIME_DIR` and CI packaging; next step.
 
 ## Windows CI result (run 50784726061)
@@ -82,4 +84,4 @@ The archive was staged on the Windows host at `C:\Tools\VoxLockVst-spike\`, with
 
 ## Next single action
 
-Pick the VST2 artifact and test APO load on the Windows host with a copied `enrollment_16k.wav` (16 kHz mono) beside `VoxLock.dll`; if APO rejects it, inspect the VST2 export/load path before adding high-band/`air_mask` restoration. Loser choice: porting `air_mask` now while the APO load path is still unverified.
+On the Windows host, load the staged `C:\Tools\VoxLockVst-spike\VST\VoxLock.dll` in APO with `Models/` and a 16 kHz mono `enrollment_16k.wav` beside it and listen/measure; if APO rejects/loads-faults, inspect that first. Loser choice: porting `air_mask` high-band restoration now while the APO audio path is still unverified.
