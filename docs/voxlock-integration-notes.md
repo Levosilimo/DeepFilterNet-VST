@@ -35,4 +35,4 @@ Reference inspected: `nope-e/voxlock-vst` (`/tmp/voxlock-vst-ref`, shallow clone
 
 ## Next single action
 
-The 16 kHz and 48 kHz C++ `VoxLockEngine` gates passed (see `docs/voxlock-cpp-prototype.md`: 16 kHz rel 6.46e-8; 48 kHz rel 7.93e-8). Next: wire `VoxLockEngine` into the VST2 processor/audio-callback spike, then add the high-band/complement + `air_mask` path before APO listening.
+The 16 kHz and 48 kHz C++ `VoxLockEngine` gates passed (see `docs/voxlock-cpp-prototype.md`), and `VoxLockRealtime` now wires the 48 kHz async worker into a separate JUCE `VoxLockVst` VST2/VST3 spike (see `docs/voxlock-vst-spike.md`: 5 s roundtrip exact, cosine 1.0, zero underruns/drops). Next: add a Windows CI job to build `VoxLockVst` with ONNX Runtime and load it in APO, then add the high-band/complement + `air_mask` path before judging brightness on recordings.
