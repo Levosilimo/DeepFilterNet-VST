@@ -95,3 +95,20 @@ VSTPlugin: Library VoxLock\VoxLock.dll
 This is a file-based workflow, not an in-plugin recorder. A plugin editor
 with record/enroll/save remains the next UX improvement if this is to be
 used without manual WAV preparation.
+
+## Installed enrollment (this machine)
+
+On 2026-12-21 the installed enrollment was regenerated from the user's
+recording `with_no_apo_config__first_lowvolume_then_highvolume_on_audiointerface_lev.mp3`,
+high-gain section 49-52 s (the same 3 s segment used for the objective AIR
+evaluation):
+
+```text
+C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\enrollment_16k.wav
+format=1 channels=1 sampleRate=16000 bits=16 duration=3.00s bytes=96078
+SHA256 1f946dc5d06cd30157ec85e81b436f4c9a225e503acb59f1d693740f44a7b1db
+```
+
+The same file is staged at `C:\Tools\VoxLockVst-spike\VST\enrollment_16k.wav`.
+The model itself is unchanged; restart Equalizer APO / the audio engine (or
+toggle the microphone device) so the plugin reloads the new enrollment file.
