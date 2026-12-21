@@ -59,7 +59,7 @@ Not built locally: the JUCE VST2/VST3 target needs initialized `extern/JUCE` + `
 
 ## Deliberate deferrals (named losers for this step)
 
-- High-band complement (`high_48k`) and `air_mask.onnx` 7.35–24 kHz restoration: not wired; output is the processed 7.35 kHz low band. This spike's gate is ONNX stream/realtime wiring, not final brightness.
+- High-band complement (`high_48k`) and `air_mask.onnx` 7.35–24 kHz restoration: implemented after the initial spike; see `docs/voxlock-air.md` (the initial spike gate below was low-band only).
 - GUI/enrollment recording: no editor; enrollment is a 16 kHz WAV path in state/env/default directory.
 - Host sample rates other than 48 kHz: pass through; resampler for other rates is later.
 - Stereo silent-channel mono mic path: fixed by louder-channel block selection (loser: averaging, which lost 6 dB on APO's one-active-channel feed; also rejected per-sample active-channel switching as unstable for true stereo).
@@ -117,4 +117,4 @@ APO config `config.txt` was not modified; the live mic chain is unchanged.
 
 ## Next single action
 
-Port the nope-e/voxlock-vst high-band complement (`high_48k`) and `air_mask.onnx` 7.35–24 kHz restoration into `VoxLockEngine`/`VoxLockVst` (loser choice: shipping the 16 kHz-limited low band only when the user has not yet asked for brightness; the live APO path is now confirmed, so this is the remaining named deferral with user-visible value).
+Implemented `air_mask.onnx` high-band restoration in `VoxLockEngine`; see `docs/voxlock-air.md` for the final gates and updated 3840/4608 prefill selection (reported latency 4668 samples).

@@ -11,7 +11,7 @@ Source: `DeepFilterNetVst/VoxLockEngine.h`, `DeepFilterNetVst/VoxLockEngine.cpp`
 - Minimal WAV reader/writer (mono PCM16 or float32) in `tools/voxlock_probe.cpp`; 16 kHz and 48 kHz input/output.
 - Ported the `nope-e` 48 kHz path: 61-tap Blackman-windowed sinc lowpass, 30-sample half-delay split, 3:1 phase-0 decimation to 16 kHz, 512-sample (32 ms) inference steps, 23-entry polyphase FIR 1:3 upsampling, 1536-sample 48 kHz packets.
 
-High-band complement (`high_48k`) and the `air_mask` restoration are not yet emitted by this prototype; the 48 kHz output is the processed 7.35 kHz low band. That is the named loser for this gate (kept for the VST2/air phase) because it would mix a second model and high-band gating into the resampler proof.
+High-band complement (`high_48k`) and the `air_mask` restoration were deferred during the initial resampler proof and are now implemented in `VoxLockEngine`; see `docs/voxlock-air.md`.
 
 ## Build and run
 
@@ -61,4 +61,4 @@ No audio callback, JUCE processor, CMake target, or APO deployment was touched.
 
 ## Next single action
 
-Wire `VoxLockEngine` into the VST2 processor/audio-callback spike (48 kHz host path, async worker, enrollment state), plus add the missing high-band/complement and `air_mask` path before APO real-use listening; gate first on loopback/offline WAV and then on the existing DeepFilterNet VST2/APO deployment path.
+Wire `VoxLockEngine` into the VST2 processor/audio-callback spike (48 kHz host path, async worker, enrollment state); the high-band/`air_mask` path is now added (see `docs/voxlock-air.md`). Remaining: perceptual scoring on user recordings.
