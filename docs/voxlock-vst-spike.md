@@ -99,6 +99,13 @@ ONNX Runtime loading fixed in `abc118d`: APO/VST2 host DLL search picked a diffe
 
 APO offline path gate using the actual APO 1.4.2 `Benchmark.exe` (temporary config swap, `config.txt` restored byte-identical afterwards; `C:\Tools\apo-bench` holds the copied tools and input): trace logs `Adding VST plugin C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\VoxLock.dll`, `Loaded library ...`, `Finished loading configuration after 329.04 ms` (includes engine init/enroll), no ONNX version warning, no crash; `Benchmark` tight-loop processing reports 0.001548 s for 96k frames and writes all-zero output because the async worker is not real-time paced (output differs from input, proving the plugin is active and not passthrough).
 
+APO live capture gate (actual Windows audiodg service; temporary config swap, restored byte-identical afterwards):
+
+- `ffmpeg -f dshow -i audio="Host Microphone + Aux (3- Focusrite USB Audio)" -t 4 -ar 48000 -ac 1` captured live audio while the capture `Device:` section used `Filter: ON HP Fc 110 Hz` + `VSTPlugin: Library VoxLock\VoxLock.dll`.
+- During the live capture, `Get-Process audiodg | Modules` showed **`VoxLock.dll`** and **`onnxruntime.dll`** loaded from `C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\`, proving APO's audio service loaded and initialized the plugin.
+- Live level evidence (room-noise capture, 48 kHz mono): raw mic passthrough rms **5.160e-4** (50 ms median 5.103e-4, peak 2.411e-3); VoxLock live chain rms **6.000e-5** (50 ms median 4.405e-5, peak 6.104e-4, 26.8% exact zero samples); existing RNNoise chain baseline rms **3.643e-5** (median 1.206e-5, peak 8.545e-4). VoxLock is active in the real audiodg chain and attenuates the noise-only room input by ~18.7 dB relative to raw (different dynamics from RNNoise, not passthrough).
+- Evidence files: `C:\Tools\live_raw.wav`, `C:\Tools\live_voxlock2.wav`, `C:\Tools\live_baseline.wav`; APO logs (`C:\Windows\ServiceProfiles\LocalService\AppData\Local\Temp\EqualizerAPO.log`) show no VoxLock crash/initialization error.
+
 APO staging: `C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\` now contains `VoxLock.dll`, `onnxruntime.dll`, `Models/`, and `enrollment_16k.wav` (SHA256 `ef673467ee69bee8217611bc62a2a3fe56c2f7f13e839470992ac32caa678174`). `C:\Program Files\EqualizerAPO\config\voxlock_example.txt` holds a **commented, non-active** snippet:
 
 ```
@@ -110,4 +117,4 @@ APO config `config.txt` was not modified; the live mic chain is unchanged.
 
 ## Next single action
 
-Live service playback remains the only unverified step: switch the capture `Device:` section in Equalizer APO to `VSTPlugin: Library VoxLock\VoxLock.dll` and listen/measure through the Windows audio service (offline APO Benchmark load/init/process and real-time VST2 host output are already gated). Loser choice: porting `air_mask` high-band restoration before live APO streaming is confirmed.
+Port the nope-e/voxlock-vst high-band complement (`high_48k`) and `air_mask.onnx` 7.35–24 kHz restoration into `VoxLockEngine`/`VoxLockVst` (loser choice: shipping the 16 kHz-limited low band only when the user has not yet asked for brightness; the live APO path is now confirmed, so this is the remaining named deferral with user-visible value).
