@@ -70,14 +70,26 @@ so the air model sees aligned 48 kHz frames.
    50 ms median **8.014e-5**, peak **9.155e-4**, high/full **0.01213**
    (3.46× higher high-band share), exact-zero **15.42%**. `config.txt` was
    restored byte-identically (SHA256 `60785ab0...d7374d0`).
-7. **Windows CI artifact** run `50799040108` (head `11b3ddc`; the `build-voxlock-vst` job is green, while `build-and-package` fails at the unchanged release tag `2026.12.19.1` already on `d4cf6e1`, unrelated to this change):
+7. **Windows CI artifact** latest run `50811210373` (head `cddc7b2`, both
+   `build-voxlock-vst` and `build-and-package` green):
    `VoxLockVst-spike-windows.zip` SHA256
-   `bbe62c53a2d3a0e040660c9c9073c9e8df209e2336d04544be5ad01944bd1a0f`;
+   `6cbe16dee79e202ad5eefd2f81172b5c08dad267b0a2510f47090f66d10ea462`;
    `VST/VoxLock.dll` SHA256
-   `7bf12046e1cf163edd8fb10d0cf829dde765e41aa32bea67b3c2eabe3ecbf45b`;
-   DLL exports `VSTPluginMain`, staging includes `Models/air_mask.onnx` with
-   the pinned SHA256; staged into `C:\Tools\VoxLockVst-spike\VST\` and
-   `C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\`.
+   `72ec23321b4e3adb404713151dd1e7635c97bc040318b49ab7edab564dc42791`;
+   the job verifies all model SHA256 values and packages `licenses/` plus
+   `voxlock-third-party-notices.md`; refreshed into
+   `C:\Tools\VoxLockVst-spike\VST\`. The APO plugin folder keeps the earlier
+   AIR DLL (`7bf12046...bf45b`, same AIR source, locked while the APO audio
+   service has it loaded) and received the updated licenses/notices.
+   The earlier AIR-only run `50799040108` artifact had zip SHA
+   `bbe62c53a2d3a0e040660c9c9073c9e8df209e2336d04544be5ad01944bd1a0f` and DLL
+   `7bf12046e1cf163edd8fb10d0cf829dde765e41aa32bea67b3c2eabe3ecbf45b`.
+   `DeepFilterNetVst/CMakeLists.txt` was bumped to `2026.12.21.1`; the
+   `build-and-package` release job now skips publishing when a release tag
+   already exists on another commit instead of failing, so non-release
+   commits keep CI green. The published release
+   `DeepFilterNet-v2026.12.21.1-windows.zip` (31,675,544 bytes) is the new
+   DeepFilterNet release.
 
 ## Latency and prefill
 
