@@ -65,14 +65,15 @@ Not built locally: the JUCE VST2/VST3 target needs initialized `extern/JUCE` + `
 - Stereo silent-channel mono mic path: fixed by louder-channel block selection (loser: averaging, which lost 6 dB on APO's one-active-channel feed; also rejected per-sample active-channel switching as unstable for true stereo).
 - Windows VST2 build/APO load: CI build, VST2 load/process gate, and APO VSTPlugins staging done; live APO service playback pending.
 
-## Windows CI result (run 50789444897, commit `3735511`)
+## Windows CI result (run 50792813176, commit `abc118d`)
 
-`build-voxlock-vst` job **success** (includes the in-place host input fix; earlier runs: 50786183633 built `383cc8c`, 50784726061 built `b1e5dbb`).
+`build-voxlock-vst` job **success** (includes the in-place input fix, default Models parent-dir fix, and runtime ONNX Runtime loading; earlier runs: 50784726061 built `b1e5dbb`, 50786183633 built `383cc8c`, 50789444897 built `3735511`).
 
 Artifact `VoxLockVst-spike-windows` (downloaded to `/tmp/voxlock_ci` locally, staged to `C:\Tools\VoxLockVst-spike`):
 
-- `VoxLockVst-spike-windows.zip` 88 MB, SHA256 `740b796c0a800e8af060d2564310cf862328b5239767704ebf7b4b4ce3971938`
-- `VST/VoxLock.dll` SHA256 `c30c7aa1334c103104de925c554896166177fed311250d4b687f431385cc398c`
+- `VoxLockVst-spike-windows.zip` 88 MB, SHA256 `d3e52af69d7e463662016cc30a193298044480748f0476cd5c42b7b6ab95ebf4`
+- `VST/VoxLock.dll` SHA256 `ccf1bb8e6f58d32f35c1930c9a14e4f9973f4f5424cd511ba20074b80f6db93c`
+- `VST/onnxruntime.dll` SHA256 `348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042`
 - `VST/onnxruntime.dll` SHA256 `348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042`
 - `VoxLockVst-spike-windows.sha256` (matches zip hash)
 
@@ -92,6 +93,12 @@ Windows VST2 load/process gate (actual Windows Python 3.9 ctypes host, scripts `
 - Negative control: with a bad model dir the plugin stays unready and passes input through unchanged (cos 0.99999994, maxdiff 0.0), proving the host plumbing.
 - Windows headless probe (MSVC-built `tools/voxlock_realtime_probe.cpp`, ORT 1.32 Windows): x7-longcall 2 s, 48k, 512 blocks, 11 ms pace gives cosine **0.9999999**, rel **0.0**, maxdiff **0.0** vs offline, queued=62, dropped=0, underrun=0, worker_errors=0.
 
+Default-path bug fixed in `8b399b3`: `moduleDirectory()` returned the full DLL path (`...\VoxLock.dll`) instead of its parent, so default `Models` resolved to `...\VoxLock.dll\Models` and engine prepare failed (silent passthrough). After the fix, the Windows Python VST2 gate **with no environment variables** produces first non-zero sample 4613 and cosine **1.0**, rel **0.0**, maxdiff **0.0** vs offline.
+
+ONNX Runtime loading fixed in `abc118d`: APO/VST2 host DLL search picked a different `onnxruntime.dll` (reported `The given version [32] is not supported, only version 1 to 10 is supported`). `VoxLock.dll` now has no import-table dependency on `onnxruntime.dll`; `VoxLockEngine` loads `onnxruntime.dll` from the plugin's own directory with `LoadLibraryExW(..., LOAD_WITH_ALTERED_SEARCH_PATH)` and resolves `OrtGetApiBase` by `GetProcAddress`. Verified: `objdump -p` shows no `onnxruntime.dll` import; no-env Python gate still cosine **1.0**, rel **0.0**, maxdiff **0.0**.
+
+APO offline path gate using the actual APO 1.4.2 `Benchmark.exe` (temporary config swap, `config.txt` restored byte-identical afterwards; `C:\Tools\apo-bench` holds the copied tools and input): trace logs `Adding VST plugin C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\VoxLock.dll`, `Loaded library ...`, `Finished loading configuration after 329.04 ms` (includes engine init/enroll), no ONNX version warning, no crash; `Benchmark` tight-loop processing reports 0.001548 s for 96k frames and writes all-zero output because the async worker is not real-time paced (output differs from input, proving the plugin is active and not passthrough).
+
 APO staging: `C:\Program Files\EqualizerAPO\VSTPlugins\VoxLock\` now contains `VoxLock.dll`, `onnxruntime.dll`, `Models/`, and `enrollment_16k.wav` (SHA256 `ef673467ee69bee8217611bc62a2a3fe56c2f7f13e839470992ac32caa678174`). `C:\Program Files\EqualizerAPO\config\voxlock_example.txt` holds a **commented, non-active** snippet:
 
 ```
@@ -103,4 +110,4 @@ APO config `config.txt` was not modified; the live mic chain is unchanged.
 
 ## Next single action
 
-In Equalizer APO, uncomment/temporarily switch the capture `Device:` section to `VSTPlugin: Library VoxLock\VoxLock.dll` and listen/measure through the real Windows audio service; if APO rejects or loads faults, inspect that first. Loser choice: porting `air_mask` high-band restoration now while the live APO path is still unconfirmed.
+Live service playback remains the only unverified step: switch the capture `Device:` section in Equalizer APO to `VSTPlugin: Library VoxLock\VoxLock.dll` and listen/measure through the Windows audio service (offline APO Benchmark load/init/process and real-time VST2 host output are already gated). Loser choice: porting `air_mask` high-band restoration before live APO streaming is confirmed.
