@@ -227,6 +227,13 @@ jobs:
           foreach ($file in @("chunk_q8_mlp.onnx", "enroll.onnx", "config.yaml", "HOP")) {
             Invoke-WebRequest -Uri "$base/$file" -OutFile (Join-Path $models $file) -UseBasicParsing
           }
+          $airUrl = "https://raw.githubusercontent.com/nope-e/voxlock-vst/358576280c2b324fa530babf7cc0ce70087b7f9f/Models/air_mask.onnx"
+          $airPath = Join-Path $models "air_mask.onnx"
+          Invoke-WebRequest -Uri $airUrl -OutFile $airPath -UseBasicParsing
+          $airHash = (Get-FileHash $airPath -Algorithm SHA256).Hash.ToLower()
+          if ($airHash -ne "d6791b245c23cffcbe557f6d698ce32414d336d8774b63b57d54797d440fc501") {
+            throw "air_mask.onnx sha256 mismatch: $airHash"
+          }
           Copy-Item $models (Join-Path $stage "VST") -Recurse
           if (Test-Path $vst3WinDir) {
             Copy-Item $models (Join-Path $vst3WinDir "Models") -Recurse

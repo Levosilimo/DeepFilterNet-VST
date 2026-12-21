@@ -17,6 +17,7 @@
 #endif
 
 #include <onnxruntime_c_api.h>
+#include "VoxLockAir.h"
 
 namespace dfvst {
 
@@ -77,6 +78,8 @@ constexpr size_t kFirHalf = kFirTaps / 2;
 constexpr size_t kUpHistLen = (kFirTaps + 2) / 3 + 2;
 constexpr size_t kStep16k = 512;
 constexpr size_t kDecimFactor = 3;
+constexpr size_t kAirRingCap = 8192;
+constexpr size_t kAirRingMask = kAirRingCap - 1;
 
 const char* const kChunkInputNames[] = { "wav", "enroll_n", "k", "v", "h", "c" };
 const char* const kChunkOutputNames[] = { "frames", "h_out", "c_out" };
@@ -116,6 +119,17 @@ struct VoxLockEngine::Impl {
     size_t splitWritePos = 0;
     uint32_t downPhase = 0;
     std::array<float, kUpHistLen> upHistTse {};
+    bool airReady = false;
+    air::AirMaskRunner airRunner;
+    std::array<float, kAirRingCap> airMixRing {};
+    std::array<float, kAirRingCap> airHighRing {};
+    uint64_t processed48 = 0;
+    uint64_t rawLowEmitted = 0;
+    std::vector<float> airMixQueue;
+    std::vector<float> airHighQueue;
+    std::vector<float> airLowQueue;
+    std::array<float, air::kHop> airLowDelay {};
+    std::string airError;
     std::vector<float> in16Buf;
     size_t in48Total = 0;
     size_t out48Total = 0;
@@ -171,6 +185,15 @@ struct VoxLockEngine::Impl {
         in16Buf.clear();
         in48Total = 0;
         out48Total = 0;
+        airMixRing.fill(0.0f);
+        airHighRing.fill(0.0f);
+        processed48 = 0;
+        rawLowEmitted = 0;
+        airMixQueue.clear();
+        airHighQueue.clear();
+        airLowQueue.clear();
+        airLowDelay.fill(0.0f);
+        if (airReady) airRunner.reset();
     }
 
     void resetSegment() {
@@ -199,14 +222,17 @@ struct VoxLockEngine::Impl {
         }
         const size_t centerIdx = splitWritePos >= kFirHalf ? splitWritePos - kFirHalf : splitWritePos + kFirTaps - kFirHalf;
         const float delayed = splitHist[centerIdx];
-        (void)(delayed - low);
+        const float high = delayed - low;
+        const size_t slot = static_cast<size_t>(processed48) & kAirRingMask;
+        airMixRing[slot] = delayed;
+        airHighRing[slot] = high;
+        processed48 += 1;
         splitWritePos += 1;
         if (splitWritePos == kFirTaps) splitWritePos = 0;
         if (phase == 0) in16Buf.push_back(low);
     }
 
-    void upsampleSamples(const std::vector<float>& in16, std::vector<float>& out48) {
-        const size_t before = out48.size();
+    void upsampleSamplesRaw(const std::vector<float>& in16, std::vector<float>& out48) {
         for (float s : in16) {
             for (size_t i = kUpHistLen - 1; i >= 1; --i) upHistTse[i] = upHistTse[i - 1];
             upHistTse[0] = s;
@@ -222,7 +248,81 @@ struct VoxLockEngine::Impl {
                 out48.push_back(interp * static_cast<float>(kDecimFactor));
             }
         }
-        out48Total += out48.size() - before;
+    }
+
+    bool produceAirBlock(const float* mix, const float* low, const float* high,
+                         std::array<float, air::kStep48k>& outBlock) {
+        std::array<float, air::kStep48k> delayed {};
+        std::array<float, air::kStep48k> neural {};
+        std::memcpy(delayed.data(), airLowDelay.data(), air::kHop * sizeof(float));
+        std::memcpy(delayed.data() + air::kHop, low, (air::kStep48k - air::kHop) * sizeof(float));
+        std::memcpy(airLowDelay.data(), low + (air::kStep48k - air::kHop), air::kHop * sizeof(float));
+        std::string err;
+        const bool ok = airRunner.processStep(mix, low, high, neural.data(), err);
+        if (!ok) airError = err;
+        for (size_t i = 0; i < air::kStep48k; ++i) outBlock[i] = delayed[i] + (ok ? neural[i] : 0.0f);
+        return ok;
+    }
+
+    bool processAirQueues(std::vector<float>& out48) {
+        while (airLowQueue.size() >= air::kStep48k) {
+            std::array<float, air::kStep48k> block {};
+            produceAirBlock(airMixQueue.data(), airLowQueue.data(), airHighQueue.data(), block);
+            out48.insert(out48.end(), block.begin(), block.end());
+            out48Total += block.size();
+            for (auto* q : { &airMixQueue, &airHighQueue, &airLowQueue }) {
+                q->erase(q->begin(), q->begin() + static_cast<std::ptrdiff_t>(air::kStep48k));
+            }
+        }
+        return true;
+    }
+
+    bool emitRawLow(const std::vector<float>& rawLow, std::vector<float>& out48) {
+        if (!airReady) {
+            out48.insert(out48.end(), rawLow.begin(), rawLow.end());
+            out48Total += rawLow.size();
+            rawLowEmitted += rawLow.size();
+            return true;
+        }
+        for (float value : rawLow) {
+            const int64_t m = static_cast<int64_t>(rawLowEmitted) - 30;
+            float mix = 0.0f;
+            float high = 0.0f;
+            if (m >= 0) {
+                const size_t slot = static_cast<size_t>(m) & kAirRingMask;
+                mix = airMixRing[slot];
+                high = airHighRing[slot];
+            }
+            airMixQueue.push_back(mix);
+            airHighQueue.push_back(high);
+            airLowQueue.push_back(value);
+            rawLowEmitted += 1;
+        }
+        return processAirQueues(out48);
+    }
+
+    bool flushAirQueues(std::vector<float>& out48) {
+        if (!airReady) return true;
+        while (!airLowQueue.empty()) {
+            const size_t need = in48Total > out48Total ? in48Total - out48Total : 0;
+            if (need == 0) { airMixQueue.clear(); airHighQueue.clear(); airLowQueue.clear(); break; }
+            std::array<float, air::kStep48k> mixBlock {};
+            std::array<float, air::kStep48k> lowBlock {};
+            std::array<float, air::kStep48k> highBlock {};
+            const size_t n = std::min(airLowQueue.size(), air::kStep48k);
+            std::memcpy(mixBlock.data(), airMixQueue.data(), n * sizeof(float));
+            std::memcpy(lowBlock.data(), airLowQueue.data(), n * sizeof(float));
+            std::memcpy(highBlock.data(), airHighQueue.data(), n * sizeof(float));
+            std::array<float, air::kStep48k> block {};
+            produceAirBlock(mixBlock.data(), lowBlock.data(), highBlock.data(), block);
+            const size_t take = std::min(n, need);
+            out48.insert(out48.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(take));
+            out48Total += take;
+            for (auto* q : { &airMixQueue, &airHighQueue, &airLowQueue }) {
+                q->erase(q->begin(), q->begin() + static_cast<std::ptrdiff_t>(n));
+            }
+        }
+        return true;
     }
 
     bool process16Chunk(std::vector<float>& out48) {
@@ -230,8 +330,9 @@ struct VoxLockEngine::Impl {
         std::vector<float> out16;
         if (!push(in16Buf.data(), in16Buf.size(), out16)) return false;
         in16Buf.clear();
-        upsampleSamples(out16, out48);
-        return true;
+        std::vector<float> raw48;
+        upsampleSamplesRaw(out16, raw48);
+        return emitRawLow(raw48, out48);
     }
 
     static double product(const std::vector<int64_t>& shape) {
@@ -347,6 +448,12 @@ struct VoxLockEngine::Impl {
         for (size_t i = 0; i < kNfft; ++i) {
             const float w = 0.5f - 0.5f * static_cast<float>(std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(kNfft)));
             win2[i] = w * w;
+        }
+        const std::filesystem::path airPath = std::filesystem::path(dir) / "air_mask.onnx";
+        if (std::filesystem::exists(airPath)) {
+            std::string airErr;
+            airReady = airRunner.load(api, ortEnv, memInfo, airPath, airErr);
+            if (!airReady) airError = airErr;
         }
         if (!resamplerReady) buildResampler();
         resetResampler();
@@ -517,7 +624,10 @@ struct VoxLockEngine::Impl {
         if (!in16Buf.empty() && !process16Chunk(out)) return false;
         std::vector<float> out16;
         if (!flush(out16)) return false;
-        upsampleSamples(out16, out);
+        std::vector<float> raw48;
+        upsampleSamplesRaw(out16, raw48);
+        if (!emitRawLow(raw48, out)) return false;
+        if (!flushAirQueues(out)) return false;
         while (out48Total < in48Total) {
             out.push_back(0.0f);
             out48Total += 1;
@@ -571,6 +681,7 @@ VoxLockEngine::VoxLockEngine(const std::string& modelDir) : impl_(new Impl()) {
 
 VoxLockEngine::~VoxLockEngine() {
     if (!impl_) return;
+    impl_->airRunner.release();
     if (impl_->api) {
         if (impl_->enrollSession) impl_->api->ReleaseSession(impl_->enrollSession);
         if (impl_->chunkSession) impl_->api->ReleaseSession(impl_->chunkSession);
@@ -583,7 +694,9 @@ VoxLockEngine::~VoxLockEngine() {
 bool VoxLockEngine::ready() const { return impl_ && impl_->loaded && impl_->error.empty(); }
 const std::string& VoxLockEngine::lastError() const { return impl_->error; }
 bool VoxLockEngine::enroll(const float* sample16k, size_t sampleCount) { return impl_->runEnroll(sample16k, sampleCount); }
-void VoxLockEngine::reset() { impl_->resetStates(); impl_->resetSegment(); }
+void VoxLockEngine::reset() { impl_->resetStates(); impl_->resetSegment(); if (impl_->airReady) impl_->airRunner.reset(); }
+bool VoxLockEngine::airReady() const { return impl_ && impl_->airReady; }
+const std::string& VoxLockEngine::airError() const { return impl_->airError; }
 bool VoxLockEngine::push(const float* input16k, size_t inputCount, std::vector<float>& output) { return impl_->push(input16k, inputCount, output); }
 bool VoxLockEngine::flush(std::vector<float>& output) { return impl_->flush(output); }
 bool VoxLockEngine::push48k(const float* input48k, size_t inputCount, std::vector<float>& output48k) { return impl_->push48kImpl(input48k, inputCount, output48k); }

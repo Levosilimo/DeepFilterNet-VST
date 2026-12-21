@@ -110,6 +110,7 @@ struct VoxLockRealtime::Impl {
     std::array<float, kOutputCapacity> outputRing {};
     std::atomic<size_t> outWrite { 0 };
     std::atomic<size_t> outRead { 0 };
+    size_t prefillSamples = VoxLockRealtime::kPrefillNoAirSamples;
 
     std::array<float, kBlockSamples> inAccum {};
     size_t inFill = 0;
@@ -189,8 +190,6 @@ bool VoxLockRealtime::prepare(const std::string& modelDir, const std::string& en
     impl_->jobRead.store(0);
     impl_->outWrite.store(0);
     impl_->outRead.store(0);
-    std::fill(impl_->outputRing.begin(), impl_->outputRing.begin() + kLatencySamples, 0.0f);
-    impl_->outWrite.store(kLatencySamples, std::memory_order_relaxed);
     impl_->inFill = 0;
     impl_->blocksQueued.store(0);
     impl_->blocksDropped.store(0);
@@ -211,6 +210,9 @@ bool VoxLockRealtime::prepare(const std::string& modelDir, const std::string& en
         impl_->error = "engine init error: " + engine->lastError();
         return false;
     }
+    impl_->prefillSamples = engine->airReady() ? kPrefillAirSamples : kPrefillNoAirSamples;
+    std::fill(impl_->outputRing.begin(), impl_->outputRing.begin() + impl_->prefillSamples, 0.0f);
+    impl_->outWrite.store(impl_->prefillSamples, std::memory_order_relaxed);
     if (!engine->enroll(enrollment.data(), enrollment.size())) {
         impl_->error = "enroll error: " + engine->lastError();
         return false;

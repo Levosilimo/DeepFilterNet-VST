@@ -16,7 +16,9 @@ public:
     VoxLockEngine& operator=(const VoxLockEngine&) = delete;
 
     bool ready() const;
+    bool airReady() const;
     const std::string& lastError() const;
+    const std::string& airError() const;
 
     bool enroll(const float* sample16k, size_t sampleCount);
     void reset();

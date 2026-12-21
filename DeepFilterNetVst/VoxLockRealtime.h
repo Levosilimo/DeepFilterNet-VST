@@ -21,7 +21,9 @@ class VoxLockRealtime {
 public:
     static constexpr double kHostSampleRate = 48000.0;
     static constexpr size_t kBlockSamples = 1536;
-    static constexpr size_t kLatencySamples = kBlockSamples * 3;
+    static constexpr size_t kLatencySamples = 4668;
+    static constexpr size_t kPrefillAirSamples = 3840;
+    static constexpr size_t kPrefillNoAirSamples = 4608;
 
     VoxLockRealtime();
     ~VoxLockRealtime();
