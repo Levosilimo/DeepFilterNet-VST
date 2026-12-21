@@ -35,4 +35,4 @@ Reference inspected: `nope-e/voxlock-vst` (`/tmp/voxlock-vst-ref`, shallow clone
 
 ## Next single action
 
-Create the minimal C++ `VoxLockEngine` prototype in `DeepFilterNetVst` (or a sibling target) that loads `chunk_q8_mlp.onnx` + `enroll.onnx` via ONNX Runtime C API and processes a 48 kHz/16 kHz WAV offline with sync stepping, then gate its output against the Python x7-longcall reference before touching the audio callback/APO deployment.
+The 16 kHz C++ `VoxLockEngine` gate passed (see `docs/voxlock-cpp-prototype.md`, cosine 1.0, rel 6.46e-8). Next: port the `nope-e` 48 kHz 3:1 linear-phase split resampler into `VoxLockEngine` and gate the 48 kHz WAV roundtrip, then wire the engine into the VST2 processor/audio callback.

@@ -1,0 +1,421 @@
+#include "VoxLockEngine.h"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sstream>
+
+#include <onnxruntime_c_api.h>
+
+namespace dfvst {
+
+namespace {
+
+constexpr size_t kNfft = 512;
+constexpr size_t kPad = 256;
+constexpr size_t kFramesPerRun = 100;
+constexpr float kGain = -0.5f;
+constexpr float kEnvEps = 1e-11f;
+constexpr size_t kEnrollSamples = 48000;
+
+const char* const kChunkInputNames[] = { "wav", "enroll_n", "k", "v", "h", "c" };
+const char* const kChunkOutputNames[] = { "frames", "h_out", "c_out" };
+const char* const kEnrollInputNames[] = { "enroll" };
+const char* const kEnrollOutputNames[] = { "enroll_n", "k", "v" };
+
+struct TensorData {
+    std::vector<int64_t> shape;
+    std::vector<float> data;
+};
+
+} // namespace
+
+struct VoxLockEngine::Impl {
+    const OrtApi* api = nullptr;
+    OrtEnv* ortEnv = nullptr;
+    OrtMemoryInfo* memInfo = nullptr;
+    OrtSession* enrollSession = nullptr;
+    OrtSession* chunkSession = nullptr;
+
+    std::string modelDir;
+    std::string error;
+    size_t hopSize = 256;
+    bool loaded = false;
+    bool enrolled = false;
+
+    TensorData enrollN;
+    TensorData k;
+    TensorData v;
+    TensorData h;
+    TensorData c;
+
+    std::vector<float> win2;
+    std::vector<float> head;
+    std::vector<float> buf;
+    std::vector<float> ola;
+    std::vector<float> env;
+    bool bufActive = false;
+    size_t dropped = 0;
+    size_t nIn = 0;
+    size_t nOut = 0;
+
+    bool setError(OrtStatus* status, const char* what) {
+        if (!status) return true;
+        if (api) {
+            const char* message = api->GetErrorMessage(status);
+            error = std::string(what) + ": " + (message ? message : "unknown");
+            api->ReleaseStatus(status);
+        } else {
+            error = std::string(what) + ": unknown error";
+        }
+        return false;
+    }
+
+    void setErrorText(const std::string& text) {
+        error = text;
+    }
+
+    void resetSegment() {
+        head.clear();
+        buf.clear();
+        bufActive = false;
+        ola.assign(kNfft, 0.0f);
+        env.assign(kNfft, 0.0f);
+        dropped = 0;
+        nIn = 0;
+        nOut = 0;
+    }
+
+    void resetStates() {
+        h.data.assign(h.data.size(), 0.0f);
+        c.data.assign(c.data.size(), 0.0f);
+    }
+
+    static double product(const std::vector<int64_t>& shape) {
+        double p = 1.0;
+        for (int64_t d : shape) p *= static_cast<double>(d);
+        return p;
+    }
+
+    bool readShapeAndData(OrtValue* value, TensorData& out) {
+        OrtTensorTypeAndShapeInfo* info = nullptr;
+        if (!setError(api->GetTensorTypeAndShape(value, &info), "GetTensorTypeAndShape")) return false;
+        size_t rank = 0;
+        if (!setError(api->GetDimensionsCount(info, &rank), "GetDimensionsCount")) {
+            api->ReleaseTensorTypeAndShapeInfo(info);
+            return false;
+        }
+        std::vector<int64_t> shape(rank, 0);
+        if (rank && !setError(api->GetDimensions(info, shape.data(), rank), "GetDimensions")) {
+            api->ReleaseTensorTypeAndShapeInfo(info);
+            return false;
+        }
+        api->ReleaseTensorTypeAndShapeInfo(info);
+        void* raw = nullptr;
+        if (!setError(api->GetTensorMutableData(value, &raw), "GetTensorMutableData")) return false;
+        const size_t count = static_cast<size_t>(product(shape));
+        out.shape = std::move(shape);
+        out.data.assign(static_cast<const float*>(raw), static_cast<const float*>(raw) + count);
+        return true;
+    }
+
+    bool inputShape(OrtSession* session, size_t index, std::vector<int64_t>& shape) {
+        OrtTypeInfo* typeInfo = nullptr;
+        if (!setError(api->SessionGetInputTypeInfo(session, index, &typeInfo), "SessionGetInputTypeInfo")) return false;
+        const OrtTensorTypeAndShapeInfo* tensorInfo = nullptr;
+        if (!setError(api->CastTypeInfoToTensorInfo(typeInfo, &tensorInfo), "CastTypeInfoToTensorInfo")) {
+            api->ReleaseTypeInfo(typeInfo);
+            return false;
+        }
+        size_t rank = 0;
+        if (!setError(api->GetDimensionsCount(tensorInfo, &rank), "GetDimensionsCount")) {
+            api->ReleaseTypeInfo(typeInfo);
+            return false;
+        }
+        shape.assign(rank, 0);
+        if (rank && !setError(api->GetDimensions(tensorInfo, shape.data(), rank), "GetDimensions")) {
+            api->ReleaseTypeInfo(typeInfo);
+            return false;
+        }
+        api->ReleaseTypeInfo(typeInfo);
+        return true;
+    }
+
+    bool createTensor(const std::vector<float>& values, const std::vector<int64_t>& shape, OrtValue** out) {
+        void* data = const_cast<float*>(values.data());
+        return setError(api->CreateTensorWithDataAsOrtValue(
+                            memInfo, data, values.size() * sizeof(float),
+                            shape.data(), shape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, out),
+                        "CreateTensorWithDataAsOrtValue");
+    }
+
+    bool createTensor(const std::vector<float>& values, const int64_t* shape, size_t rank, OrtValue** out) {
+        void* data = const_cast<float*>(values.data());
+        return setError(api->CreateTensorWithDataAsOrtValue(
+                            memInfo, data, values.size() * sizeof(float),
+                            shape, rank, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, out),
+                        "CreateTensorWithDataAsOrtValue");
+    }
+
+    bool init(const std::string& dir) {
+        modelDir = dir;
+        const OrtApiBase* base = OrtGetApiBase();
+        api = base ? base->GetApi(ORT_API_VERSION) : nullptr;
+        if (!api) {
+            error = "OrtGetApiBase/GetApi failed";
+            return false;
+        }
+
+        std::ifstream hopFile(std::filesystem::path(dir) / "HOP");
+        if (hopFile) {
+            int parsed = 0;
+            if (hopFile >> parsed && (parsed == 128 || parsed == 256)) hopSize = static_cast<size_t>(parsed);
+        }
+
+        if (!setError(api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "voxlock-engine", &ortEnv), "CreateEnv")) return false;
+        if (!setError(api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memInfo), "CreateCpuMemoryInfo")) return false;
+
+        OrtSessionOptions* options = nullptr;
+        if (!setError(api->CreateSessionOptions(&options), "CreateSessionOptions")) return false;
+        if (!setError(api->SetIntraOpNumThreads(options, 1), "SetIntraOpNumThreads") ||
+            !setError(api->SetInterOpNumThreads(options, 1), "SetInterOpNumThreads") ||
+            !setError(api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL), "SetSessionGraphOptimizationLevel")) {
+            api->ReleaseSessionOptions(options);
+            return false;
+        }
+
+        const std::filesystem::path enrollPath = std::filesystem::path(dir) / "enroll.onnx";
+        const std::filesystem::path chunkPath = std::filesystem::path(dir) / "chunk_q8_mlp.onnx";
+        const bool enrollOk = setError(api->CreateSession(ortEnv, enrollPath.c_str(), options, &enrollSession), "CreateSession(enroll)");
+        const bool chunkOk = enrollOk && setError(api->CreateSession(ortEnv, chunkPath.c_str(), options, &chunkSession), "CreateSession(chunk)");
+        api->ReleaseSessionOptions(options);
+        if (!enrollOk || !chunkOk) return false;
+
+        std::vector<int64_t> hShape;
+        if (!inputShape(chunkSession, 4, hShape) || hShape.empty()) {
+            if (error.empty()) error = "failed to inspect chunk h shape";
+            return false;
+        }
+        h.shape = hShape;
+        h.data.assign(static_cast<size_t>(product(hShape)), 0.0f);
+        c = h;
+
+        win2.resize(kNfft);
+        for (size_t i = 0; i < kNfft; ++i) {
+            const float w = 0.5f - 0.5f * static_cast<float>(std::cos(2.0 * 3.14159265358979323846 * static_cast<double>(i) / static_cast<double>(kNfft)));
+            win2[i] = w * w;
+        }
+        resetSegment();
+        loaded = true;
+        return true;
+    }
+
+    bool runEnroll(const float* sample16k, size_t sampleCount) {
+        if (!loaded) { setErrorText("engine not loaded"); return false; }
+        if (sampleCount < kEnrollSamples) { setErrorText("enroll sample must be at least 3 s (48000 samples)"); return false; }
+        std::vector<float> input(sample16k, sample16k + kEnrollSamples);
+        const int64_t shape[2] = { 1, static_cast<int64_t>(kEnrollSamples) };
+        OrtValue* inputValue = nullptr;
+        if (!createTensor(input, shape, 2, &inputValue)) return false;
+        const OrtValue* inputs[] = { inputValue };
+        OrtValue* outputs[3] = { nullptr, nullptr, nullptr };
+        const bool ok = setError(api->Run(enrollSession, nullptr, kEnrollInputNames, inputs, 1,
+                                          kEnrollOutputNames, 3, outputs), "Run(enroll)");
+        api->ReleaseValue(inputValue);
+        if (!ok) {
+            for (auto* value : outputs) if (value) api->ReleaseValue(value);
+            return false;
+        }
+        TensorData out0, out1, out2;
+        const bool copied = readShapeAndData(outputs[0], out0) &&
+                            readShapeAndData(outputs[1], out1) &&
+                            readShapeAndData(outputs[2], out2);
+        for (auto* value : outputs) if (value) api->ReleaseValue(value);
+        if (!copied) return false;
+        enrollN = std::move(out0);
+        k = std::move(out1);
+        v = std::move(out2);
+        resetStates();
+        resetSegment();
+        enrolled = true;
+        return true;
+    }
+
+    bool runChunkStep(size_t frames, const float* wavData, size_t wavLength) {
+        const int64_t wavShape[2] = { 1, static_cast<int64_t>(wavLength) };
+        std::vector<float> wavCopy(wavData, wavData + wavLength);
+        OrtValue* wavValue = nullptr;
+        OrtValue* enrollValue = nullptr;
+        OrtValue* kValue = nullptr;
+        OrtValue* vValue = nullptr;
+        OrtValue* hValue = nullptr;
+        OrtValue* cValue = nullptr;
+        auto cleanupInputs = [&]() {
+            if (wavValue) api->ReleaseValue(wavValue);
+            if (enrollValue) api->ReleaseValue(enrollValue);
+            if (kValue) api->ReleaseValue(kValue);
+            if (vValue) api->ReleaseValue(vValue);
+            if (hValue) api->ReleaseValue(hValue);
+            if (cValue) api->ReleaseValue(cValue);
+        };
+        bool ok = createTensor(wavCopy, wavShape, 2, &wavValue) &&
+                  createTensor(enrollN.data, enrollN.shape, &enrollValue) &&
+                  createTensor(k.data, k.shape, &kValue) &&
+                  createTensor(v.data, v.shape, &vValue) &&
+                  createTensor(h.data, h.shape, &hValue) &&
+                  createTensor(c.data, c.shape, &cValue);
+        if (!ok) { cleanupInputs(); return false; }
+        const OrtValue* inputs[] = { wavValue, enrollValue, kValue, vValue, hValue, cValue };
+        OrtValue* outputs[3] = { nullptr, nullptr, nullptr };
+        ok = setError(api->Run(chunkSession, nullptr, kChunkInputNames, inputs, 6,
+                               kChunkOutputNames, 3, outputs), "Run(chunk)");
+        cleanupInputs();
+        if (!ok) {
+            for (auto* value : outputs) if (value) api->ReleaseValue(value);
+            return false;
+        }
+        TensorData framesOut, hOut, cOut;
+        bool copied = readShapeAndData(outputs[0], framesOut) &&
+                      readShapeAndData(outputs[1], hOut) &&
+                      readShapeAndData(outputs[2], cOut);
+        for (auto* value : outputs) if (value) api->ReleaseValue(value);
+        if (!copied) return false;
+        if (framesOut.data.size() != frames * kNfft) {
+            setErrorText("unexpected frames output size");
+            return false;
+        }
+        if (hOut.data.size() != h.data.size() || cOut.data.size() != c.data.size()) {
+            setErrorText("unexpected state output size");
+            return false;
+        }
+        h = std::move(hOut);
+        c = std::move(cOut);
+        const size_t oldOla = ola.size();
+        ola.resize(oldOla + frames * hopSize, 0.0f);
+        env.resize(oldOla + frames * hopSize, 0.0f);
+        for (size_t j = 0; j < frames; ++j) {
+            const size_t offset = oldOla + j * hopSize;
+            const float* frame = framesOut.data.data() + j * kNfft;
+            for (size_t n = 0; n < kNfft; ++n) {
+                ola[offset - oldOla + n] += frame[n];
+                env[offset - oldOla + n] += win2[n];
+            }
+        }
+        return true;
+    }
+
+    bool runFrames(size_t framesPerRun, std::vector<float>& out) {
+        while (bufActive && buf.size() >= kNfft) {
+            const size_t available = 1 + (buf.size() - kNfft) / hopSize;
+            const size_t frames = (available < framesPerRun) ? available : framesPerRun;
+            const size_t inputLength = (frames - 1) * hopSize + kNfft;
+            if (!runChunkStep(frames, buf.data(), inputLength)) return false;
+            const size_t done = frames * hopSize;
+            const size_t outStart = out.size();
+            out.resize(outStart + done);
+            for (size_t i = 0; i < done; ++i) {
+                const float e = env[i];
+                out[outStart + i] = (e > kEnvEps ? ola[i] / e : 0.0f);
+            }
+            size_t cut = (dropped < done) ? dropped : done;
+            dropped -= cut;
+            out.erase(out.begin() + static_cast<std::ptrdiff_t>(outStart),
+                      out.begin() + static_cast<std::ptrdiff_t>(outStart + cut));
+            for (size_t i = outStart; i < out.size(); ++i) out[i] *= kGain;
+            ola.erase(ola.begin(), ola.begin() + static_cast<std::ptrdiff_t>(done));
+            env.erase(env.begin(), env.begin() + static_cast<std::ptrdiff_t>(done));
+            buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(done));
+        }
+        return true;
+    }
+
+    bool push(const float* input, size_t count, std::vector<float>& out) {
+        if (!enrolled) { setErrorText("not enrolled"); return false; }
+        if (!input || count == 0) return true;
+        nIn += count;
+        if (!bufActive) {
+            head.insert(head.end(), input, input + count);
+            if (head.size() <= kPad) return true;
+            buf.clear();
+            buf.reserve(2 * kPad + head.size());
+            for (size_t i = kPad; i >= 1; --i) buf.push_back(head[i]);
+            buf.insert(buf.end(), head.begin(), head.end());
+            dropped = kPad;
+            bufActive = true;
+        } else {
+            buf.insert(buf.end(), input, input + count);
+        }
+        const size_t before = out.size();
+        if (!runFrames(kFramesPerRun, out)) return false;
+        nOut += out.size() - before;
+        return true;
+    }
+
+    bool flush(std::vector<float>& out) {
+        if (!enrolled) { setErrorText("not enrolled"); return false; }
+        if (!bufActive) {
+            resetSegment();
+            return true;
+        }
+        std::vector<float> padded = buf;
+        long start = static_cast<long>(buf.size()) - static_cast<long>(kPad) - 1;
+        if (start < 0) start = 0;
+        const long stop = static_cast<long>(buf.size()) - 1;
+        for (long i = stop - 1; i >= start; --i) padded.push_back(buf[static_cast<size_t>(i)]);
+        const long diff = static_cast<long>(padded.size()) - static_cast<long>(kNfft);
+        long nfr = 0;
+        if (hopSize == 128) {
+            nfr = 1 + (diff >= 0 ? diff / static_cast<long>(hopSize) : -1);
+        } else {
+            const long ceilDiv = diff >= 0 ? (diff + static_cast<long>(hopSize) - 1) / static_cast<long>(hopSize) : -((-diff) / static_cast<long>(hopSize));
+            nfr = 1 + ceilDiv;
+        }
+        if (nfr < 0) nfr = 0;
+        const long target = (nfr > 0 ? (nfr - 1) * static_cast<long>(hopSize) + static_cast<long>(kNfft) : static_cast<long>(kNfft));
+        if (target > static_cast<long>(padded.size())) {
+            padded.resize(static_cast<size_t>(target), 0.0f);
+        }
+        buf = std::move(padded);
+        bufActive = true;
+        std::vector<float> ready;
+        if (!runFrames(kFramesPerRun, ready)) return false;
+        for (size_t i = 0; i < ola.size(); ++i) {
+            const float e = env[i];
+            ready.push_back((e > kEnvEps ? ola[i] / e : 0.0f) * kGain);
+        }
+        const size_t keep = (nIn > nOut) ? (nIn - nOut) : 0;
+        const size_t take = keep < ready.size() ? keep : ready.size();
+        out.insert(out.end(), ready.begin(), ready.begin() + static_cast<std::ptrdiff_t>(take));
+        resetSegment();
+        return true;
+    }
+};
+
+VoxLockEngine::VoxLockEngine(const std::string& modelDir) : impl_(new Impl()) {
+    impl_->init(modelDir);
+}
+
+VoxLockEngine::~VoxLockEngine() {
+    if (!impl_) return;
+    if (impl_->api) {
+        if (impl_->enrollSession) impl_->api->ReleaseSession(impl_->enrollSession);
+        if (impl_->chunkSession) impl_->api->ReleaseSession(impl_->chunkSession);
+        if (impl_->memInfo) impl_->api->ReleaseMemoryInfo(impl_->memInfo);
+        if (impl_->ortEnv) impl_->api->ReleaseEnv(impl_->ortEnv);
+    }
+}
+
+bool VoxLockEngine::ready() const { return impl_ && impl_->loaded && impl_->error.empty(); }
+const std::string& VoxLockEngine::lastError() const { return impl_->error; }
+bool VoxLockEngine::enroll(const float* sample16k, size_t sampleCount) { return impl_->runEnroll(sample16k, sampleCount); }
+void VoxLockEngine::reset() { impl_->resetStates(); impl_->resetSegment(); }
+bool VoxLockEngine::push(const float* input16k, size_t inputCount, std::vector<float>& output) { return impl_->push(input16k, inputCount, output); }
+bool VoxLockEngine::flush(std::vector<float>& output) { return impl_->flush(output); }
+size_t VoxLockEngine::hop() const { return impl_->hopSize; }
+size_t VoxLockEngine::stateFloats() const { return impl_->h.data.size(); }
+
+} // namespace dfvst
