@@ -9,11 +9,62 @@
 #include <limits>
 #include <sstream>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <onnxruntime_c_api.h>
 
 namespace dfvst {
 
 namespace {
+
+#ifdef _WIN32
+std::filesystem::path moduleDirectoryPath() {
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&moduleDirectoryPath), &module)) {
+        return {};
+    }
+    wchar_t buffer[MAX_PATH * 4];
+    const DWORD length = GetModuleFileNameW(module, buffer, static_cast<DWORD>(std::size(buffer)));
+    if (length == 0 || length >= std::size(buffer)) return {};
+    return std::filesystem::path(buffer).parent_path();
+}
+
+const OrtApiBase* loadOrtApiBase(void** libraryHandle, std::string& error) {
+    *libraryHandle = nullptr;
+    const std::filesystem::path ortPath = moduleDirectoryPath() / L"onnxruntime.dll";
+    HMODULE module = LoadLibraryExW(ortPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!module) {
+        error = "failed to load " + ortPath.string();
+        return nullptr;
+    }
+    using GetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
+    auto getApiBase = reinterpret_cast<GetApiBaseFn>(GetProcAddress(module, "OrtGetApiBase"));
+    if (!getApiBase) {
+        FreeLibrary(module);
+        error = "OrtGetApiBase missing in " + ortPath.string();
+        return nullptr;
+    }
+    *libraryHandle = module;
+    return getApiBase();
+}
+
+void unloadOrtApiBase(void* libraryHandle) {
+    if (libraryHandle) FreeLibrary(static_cast<HMODULE>(libraryHandle));
+}
+#else
+const OrtApiBase* loadOrtApiBase(void** libraryHandle, std::string&) {
+    *libraryHandle = nullptr;
+    return OrtGetApiBase();
+}
+
+void unloadOrtApiBase(void*) {}
+#endif
 
 constexpr size_t kNfft = 512;
 constexpr size_t kPad = 256;
@@ -41,6 +92,7 @@ struct TensorData {
 
 struct VoxLockEngine::Impl {
     const OrtApi* api = nullptr;
+    void* ortLibrary = nullptr;
     OrtEnv* ortEnv = nullptr;
     OrtMemoryInfo* memInfo = nullptr;
     OrtSession* enrollSession = nullptr;
@@ -250,10 +302,10 @@ struct VoxLockEngine::Impl {
 
     bool init(const std::string& dir) {
         modelDir = dir;
-        const OrtApiBase* base = OrtGetApiBase();
+        const OrtApiBase* base = loadOrtApiBase(&ortLibrary, error);
         api = base ? base->GetApi(ORT_API_VERSION) : nullptr;
         if (!api) {
-            error = "OrtGetApiBase/GetApi failed";
+            if (error.empty()) error = "OrtGetApiBase/GetApi failed";
             return false;
         }
 
@@ -525,6 +577,7 @@ VoxLockEngine::~VoxLockEngine() {
         if (impl_->memInfo) impl_->api->ReleaseMemoryInfo(impl_->memInfo);
         if (impl_->ortEnv) impl_->api->ReleaseEnv(impl_->ortEnv);
     }
+    unloadOrtApiBase(impl_->ortLibrary);
 }
 
 bool VoxLockEngine::ready() const { return impl_ && impl_->loaded && impl_->error.empty(); }

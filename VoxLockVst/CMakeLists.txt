@@ -86,7 +86,6 @@ target_compile_options(VoxLockVst
 target_link_libraries(VoxLockVst
   PRIVATE
     juce::juce_audio_utils
-    "${VOXLOCK_ORT_LIBRARY}"
   PUBLIC
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
