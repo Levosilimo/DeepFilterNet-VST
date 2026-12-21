@@ -61,6 +61,25 @@ Not yet built: the JUCE VST2/VST3 target requires initialized `extern/JUCE` + `e
 - Stereo silent-channel mono mic path: averaging channels costs 6 dB on a single-active-channel feed; match later to APO layout handling.
 - Windows VST2 build/APO load: needs `ONNXRUNTIME_DIR` and CI packaging; next step.
 
+## Windows CI result (run 50784726061)
+
+`build-voxlock-vst` job **success**.
+
+Artifact `VoxLockVst-spike-windows` (downloaded to `/tmp/voxlock_ci` locally):
+
+- `VoxLockVst-spike-windows.zip` 88 MB, SHA256 `6821cd85775f18afa0782065029ffdabab86d82f034efc8a614dcb595c4ab009`
+- `VoxLockVst-spike-windows.sha256` (matches zip hash)
+
+Contents:
+
+- `VST/VoxLock.dll` (5,178,880 bytes) + `VST/onnxruntime.dll` + `VST/Models/{chunk_q8_mlp.onnx,enroll.onnx,config.yaml,HOP}`
+- `VST3/VoxLock.vst3/Contents/x86_64-win/VoxLock.vst3` + `onnxruntime.dll` + `Models/`
+- `Models/` at archive root + `voxlock-vst-spike.md`
+
+Windows ONNX Runtime 1.32.0 was downloaded in CI; CMake configured and built VST2 + VST3 on windows-2022. `VoxLock.dll` and the VST3 module are PE32+ x86-64 and the VST2 DLL contains the `VSTPluginMain` export and imports `onnxruntime.dll`.
+
+The archive was staged on the Windows host at `C:\Tools\VoxLockVst-spike\`, with the zip/sha256 at `C:\Tools\VoxLockVst-spike-windows.zip` / `.sha256`. To use it in APO: copy `VST\VoxLock.dll`, `VST\onnxruntime.dll` and `VST\Models\` together (and put a 16 kHz mono `enrollment_16k.wav` beside the DLL), then add the VST plugin to the Equalizer APO config. No local Windows APO playback test was performed (host-side audio test remains).
+
 ## Next single action
 
-Add a Windows CI job for `VoxLockVst` that downloads ONNX Runtime (matching headers/lib/DLL), configures with `-DONNXRUNTIME_DIR=...`, builds VST2/VST3, and publishes the spike artifact; then run APO with `x7-longcall` from a copied `Models/` + `enrollment_16k.wav`.
+Pick the VST2 artifact and test APO load on the Windows host with a copied `enrollment_16k.wav` (16 kHz mono) beside `VoxLock.dll`; if APO rejects it, inspect the VST2 export/load path before adding high-band/`air_mask` restoration. Loser choice: porting `air_mask` now while the APO load path is still unverified.
