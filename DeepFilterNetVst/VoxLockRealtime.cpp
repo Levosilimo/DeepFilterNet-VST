@@ -253,14 +253,18 @@ void VoxLockRealtime::processBlock(const float* const* inputs, float* const* out
     }
     if (!ready()) return;
     impl_->inputSamples.fetch_add(static_cast<uint64_t>(numSamples), std::memory_order_relaxed);
-    for (int i = 0; i < numSamples; ++i) {
-        float mono = 0.0f;
-        if (inputs && numChannels > 0) {
-            for (int ch = 0; ch < numChannels; ++ch) {
-                if (inputs[ch]) mono += inputs[ch][i];
-            }
-            mono /= static_cast<float>(numChannels);
+    int activeChannel = 0;
+    if (numChannels > 1 && inputs) {
+        double energy0 = 0.0;
+        double energy1 = 0.0;
+        for (int i = 0; i < numSamples; ++i) {
+            if (inputs[0]) energy0 += static_cast<double>(inputs[0][i]) * inputs[0][i];
+            if (inputs[1]) energy1 += static_cast<double>(inputs[1][i]) * inputs[1][i];
         }
+        if (energy1 > energy0) activeChannel = 1;
+    }
+    for (int i = 0; i < numSamples; ++i) {
+        const float mono = (inputs && inputs[activeChannel]) ? inputs[activeChannel][i] : 0.0f;
         impl_->inAccum[impl_->inFill++] = mono;
         if (impl_->inFill == kBlockSamples) {
             const size_t writeIndex = impl_->jobWrite.load(std::memory_order_relaxed);
