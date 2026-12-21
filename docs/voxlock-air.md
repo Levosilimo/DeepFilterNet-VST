@@ -92,6 +92,55 @@ so the air model sees aligned 48 kHz frames.
 - If `air_mask.onnx` fails to load, the engine keeps running low-band-only and
   exposes the load error via `VoxLockEngine::airError()` / `airReady()`.
 
+## CPU power measurement (AIR vs no-AIR)
+
+Host at measurement time: Ryzen 5900X, load average moved from 9.3 to 0.4;
+`C:\Tools\sensors.ps1` (LibreHardwareMonitor CPU package power, 250 ms
+samples). The host was heavily loaded during the first attempt and moderately
+loaded during the second, so single-run absolute power deltas are noisy at the
+±2 W sensor/drift level.
+
+Realtime-paced 30 s clip, `block=1536`, `pace=20 ms` (probe wall
+29.34–29.38 s, queued=937, dropped=0, underrun=0, worker_errors=0, output tails
+3840 AIR / 4608 no-AIR):
+
+| Run | Output | Probe wall (s) | Active avg W | Avg-base delta | Integrated avg over clip |
+|---|---|---:|---:|---:|---:|
+| air1 | 3840 tail | 29.384 | 105.8 | +1.73 | 1.63 W |
+| noair1 | 4608 tail | 29.385 | 101.7 | +1.19 | 1.13 W |
+| noair2 | 4608 tail | 29.325 | 99.8 | +1.66 | 1.58 W |
+| air2 | 3840 tail | 29.341 | 99.6 | -1.92 | -1.83 W |
+
+Baselines drifted from ~105 W to ~98 W across the four runs and one-core
+package resolution is only ~2 W, so these sensor runs cannot resolve the AIR
+incremental delta by themselves; absolute estimates are also noise-limited.
+
+Paired CPU-time measurement removes the host drift (Linux offline engine, same
+30 s input, output to `/dev/null`, three alternating AIR/no-AIR pairs):
+
+| Pair | AIR CPU-s | no-AIR CPU-s | AIR delta |
+|---|---:|---:|---:|
+| 1 | 4.04 | 3.35 | 0.69 s |
+| 2 | 4.32 | 3.47 | 0.85 s |
+| 3 | 3.82 | 3.33 | 0.49 s |
+| mean | 4.06 | 3.38 | **0.677 s / 30 s clip** |
+
+A `yes` one-core busy calibration with `sensors.ps1` at quiet host (load ~0.4)
+raised CPU package power from ~98–99 W idle to ~100 W (+1.7–2.0 W per full
+core-second). Using a conservative **2 W per full core-second**:
+
+- AIR incremental realtime power = `0.677 s / 30 s × 2 W` = **0.045 W**
+  (1.35 J per 30 s clip).
+- Total engine realtime power ≈ `4.06 s / 30 s × 2 W` = **0.27 W**
+  (8.1 J per 30 s clip), vs no-AIR 0.23 W.
+
+Gate G2 is ≤~2 W realtime incremental and ≤~25 J per 30 s clip with no GPU
+context: **passes by a wide margin** under this estimate. The AIR overhead
+stays below the 2 W gate even if the per-core coefficient were as high as
+~88 W; total engine power stays below it at any plausible ≤14 W/core-second.
+The earlier Python x7-longcall streaming measurement (~0.73 W / ~22 J per 30 s)
+is the more pessimistic absolute reference and also passes.
+
 ## Remaining notes / deferrals
 
 - The AIR path was validated with a Python-derived reference and synthetic
