@@ -62,7 +62,15 @@ so the air model sees aligned 48 kHz frames.
    Benchmark's tight loop (same expected behavior as the previous build). The
    live config was restored byte-identically (SHA256
    `60785ab0c8a0478072443999ff62d85d68e25d2ecc22e74f7df8d9c7ad7374d0`).
-6. **Windows CI artifact** run `50799040108` (head `11b3ddc`; the `build-voxlock-vst` job is green, while `build-and-package` fails at the unchanged release tag `2026.12.19.1` already on `d4cf6e1`, unrelated to this change):
+6. **Live Equalizer APO 1.4.2 capture with AIR** (4 s room noise each, 48 kHz
+   mono, `Device: Host Microphone + Aux Focusrite USB Audio {5e04...}` in
+   `config.txt`, captured via Windows ffmpeg dshow): raw mic RMS **6.619e-4**,
+   50 ms median **6.508e-4**, peak **2.991e-3**, high/full energy **0.00351**,
+   exact-zero **1.85%**; APO VoxLock AIR RMS **1.039e-4** (-16.1 dB),
+   50 ms median **8.014e-5**, peak **9.155e-4**, high/full **0.01213**
+   (3.46× higher high-band share), exact-zero **15.42%**. `config.txt` was
+   restored byte-identically (SHA256 `60785ab0...d7374d0`).
+7. **Windows CI artifact** run `50799040108` (head `11b3ddc`; the `build-voxlock-vst` job is green, while `build-and-package` fails at the unchanged release tag `2026.12.19.1` already on `d4cf6e1`, unrelated to this change):
    `VoxLockVst-spike-windows.zip` SHA256
    `bbe62c53a2d3a0e040660c9c9073c9e8df209e2336d04544be5ad01944bd1a0f`;
    `VST/VoxLock.dll` SHA256
@@ -89,9 +97,9 @@ so the air model sees aligned 48 kHz frames.
 - The AIR path was validated with a Python-derived reference and synthetic
   high-band content, not a perceptual listening test on the user's recordings;
   that listening/scoring step remains.
-- No live APO microphone capture was rerun after this change; the real APO
-  service load path was checked previously and the new DLL was loaded through
-  APO Benchmark and the Windows/Linux probes.
+- Live APO microphone capture with AIR was verified (see gate 6); the
+  `audiodg` service loaded the staged `VoxLock.dll`, `onnxruntime.dll`, and
+  `Models/air_mask.onnx` through the restored production config.
 - Model assets are fetched by CI from pinned upstream URLs; package
   distribution still needs the upstream license/NOTICE text if shipped
   outside this workspace.
