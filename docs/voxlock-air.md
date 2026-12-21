@@ -143,9 +143,10 @@ is the more pessimistic absolute reference and also passes.
 
 ## Remaining notes / deferrals
 
-- The AIR path was validated with a Python-derived reference and synthetic
-  high-band content, not a perceptual listening test on the user's recordings;
-  that listening/scoring step remains.
+- Reference-free DNSMOS and 48 kHz high-band objective scoring on the user's
+  recordings is recorded in `docs/voxlock-air-eval.md`; a human listening
+  test remains (DNSMOS runs at 16 kHz and cannot hear the restored >7.35 kHz
+  band).
 - Live APO microphone capture with AIR was verified (see gate 6); the
   `audiodg` service loaded the staged `VoxLock.dll`, `onnxruntime.dll`, and
   `Models/air_mask.onnx` through the restored production config.
