@@ -21,7 +21,10 @@ juce::String moduleDirectory() {
         wchar_t buffer[MAX_PATH * 4];
         const DWORD length = GetModuleFileNameW(module, buffer, static_cast<DWORD>(std::size(buffer)));
         if (length > 0 && length < std::size(buffer)) {
-            return juce::String(juce::CharPointer_UTF16(buffer)).replaceCharacter(L'\\', L'/');
+            return juce::File(juce::String(juce::CharPointer_UTF16(buffer)))
+                .getParentDirectory()
+                .getFullPathName()
+                .replaceCharacter(L'\\', L'/');
         }
     }
 #endif

@@ -63,7 +63,7 @@ Not built locally: the JUCE VST2/VST3 target needs initialized `extern/JUCE` + `
 - GUI/enrollment recording: no editor; enrollment is a 16 kHz WAV path in state/env/default directory.
 - Host sample rates other than 48 kHz: pass through; resampler for other rates is later.
 - Stereo silent-channel mono mic path: fixed by louder-channel block selection (loser: averaging, which lost 6 dB on APO's one-active-channel feed; also rejected per-sample active-channel switching as unstable for true stereo).
-- Windows VST2 build/APO load: needs `ONNXRUNTIME_DIR` and CI packaging; next step.
+- Windows VST2 build/APO load: CI build, VST2 load/process gate, and APO VSTPlugins staging done; live APO service playback pending.
 
 ## Windows CI result (run 50789444897, commit `3735511`)
 
