@@ -248,10 +248,12 @@ const std::string& VoxLockRealtime::enrollmentPath() const { return impl_->enrol
 
 void VoxLockRealtime::processBlock(const float* const* inputs, float* const* outputs, int numSamples, int numChannels) {
     if (!outputs || numChannels <= 0 || numSamples <= 0) return;
-    for (int ch = 0; ch < numChannels; ++ch) {
-        if (outputs[ch]) std::fill(outputs[ch], outputs[ch] + numSamples, 0.0f);
+    if (!ready()) {
+        for (int ch = 0; ch < numChannels; ++ch) {
+            if (outputs[ch]) std::fill(outputs[ch], outputs[ch] + numSamples, 0.0f);
+        }
+        return;
     }
-    if (!ready()) return;
     impl_->inputSamples.fetch_add(static_cast<uint64_t>(numSamples), std::memory_order_relaxed);
     int activeChannel = 0;
     if (numChannels > 1 && inputs) {

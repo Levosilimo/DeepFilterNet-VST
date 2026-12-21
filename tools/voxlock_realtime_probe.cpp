@@ -116,6 +116,7 @@ int main(int argc, char** argv) {
     int blockSize = 512;
     int paceMs = 2;
     bool leftOnlyStereo = false;
+    bool inPlace = false;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string key = argv[i];
         if (key == "--models") models = argv[i + 1];
@@ -125,6 +126,7 @@ int main(int argc, char** argv) {
         else if (key == "--block") blockSize = std::stoi(argv[i + 1]);
         else if (key == "--pace-ms") paceMs = std::stoi(argv[i + 1]);
         else if (key == "--left-only-stereo") leftOnlyStereo = true;
+        else if (key == "--in-place") inPlace = true;
     }
     if (models.empty() || enrollPath.empty() || inputPath.empty() || outputPath.empty()) {
         std::cerr << "usage: voxlock_realtime_probe --models DIR --enroll 16k.wav --in 48k.wav --out out.wav [--block N] [--pace-ms N]\n";
@@ -142,18 +144,24 @@ int main(int argc, char** argv) {
     const auto start = std::chrono::steady_clock::now();
     for (size_t offset = 0; offset < input.size(); offset += static_cast<size_t>(blockSize)) {
         const int count = static_cast<int>(std::min(static_cast<size_t>(blockSize), input.size() - offset));
-        const float* inPtr = input.data() + offset;
         std::array<float, 2048> blockOut {};
         std::array<float, 2048> blockOutRight {};
         std::array<float, 2048> silence {};
         float* outPtr = blockOut.data();
         float* outRightPtr = blockOutRight.data();
-        if (leftOnlyStereo) {
-            const float* stereoInputs[2] = { inPtr, silence.data() };
-            float* stereoOutputs[2] = { outPtr, outRightPtr };
-            realtime.processBlock(stereoInputs, stereoOutputs, count, 2);
+        if (inPlace) {
+            for (int i = 0; i < count; ++i) outPtr[i] = input[offset + static_cast<size_t>(i)];
+            const float* inPlaceInput = outPtr;
+            realtime.processBlock(&inPlaceInput, &outPtr, count, 1);
         } else {
-            realtime.processBlock(&inPtr, &outPtr, count, 1);
+            const float* inPtr = input.data() + offset;
+            if (leftOnlyStereo) {
+                const float* stereoInputs[2] = { inPtr, silence.data() };
+                float* stereoOutputs[2] = { outPtr, outRightPtr };
+                realtime.processBlock(stereoInputs, stereoOutputs, count, 2);
+            } else {
+                realtime.processBlock(&inPtr, &outPtr, count, 1);
+            }
         }
         output.insert(output.end(), blockOut.begin(), blockOut.begin() + count);
         if (paceMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(paceMs));
